@@ -726,6 +726,8 @@ export function ChatPanel({
   const [litDraft, setLitDraft] = useState<{ projectId: string; disabled: LitSource[] | null }>({ projectId, disabled: null });
   const draftLitSources = litDraft.projectId === projectId ? litDraft.disabled : null;
   const litSources = useChatLitSources(projectId, activeId, sideParentSessionId ?? null, draftLitSources, (disabled) => setLitDraft({ projectId, disabled }));
+  const [accountsDraft, setAccountsDraft] = useState<{ key: string; accounts: string[] } | null>(null);
+  const draftAccounts = accountsDraft?.key === stashKey ? accountsDraft.accounts : null;
   const sourcesLabel = litSources.sources?.differs ? m.lit_sources_changed_label() : m.chat_panel_data_sources();
   const addTranscriptSelection = useCallback((selection: Pick<SelectionAction, "text" | "range">) => {
     composers.edit(stashKey, {
@@ -1136,6 +1138,18 @@ export function ChatPanel({
       if (pendingAgent && next.harness) pick(picked, {});
       else pick(picked);
     } else pick(merged);
+  };
+  const delegateAccounts = openSession
+    ? openSession.delegateAccounts
+    : draftAccounts ?? sessions.find((session) => session.id === sideParentSessionId)?.delegateAccounts;
+  const setDelegateAccounts = (accounts: string[]) => {
+    if (!openSession) {
+      setAccountsDraft({ key: stashKey, accounts });
+      return;
+    }
+    setSettingsError(null);
+    void patchSession(openSession, { delegateAccounts: accounts })
+      .catch((error: unknown) => setSettingsError(error instanceof Error ? error.message : String(error)));
   };
   const setPermissionMode = (id: string) => withFullAccess(id === "bypassPermissions", () => applyPermissionMode(id));
   const applyPermissionMode = (id: string) => {
@@ -2147,6 +2161,7 @@ export function ChatPanel({
         planMode,
         reasoningLevel: selection.reasoningLevel,
         disabledLitSources: draftLitSources ?? undefined,
+        delegateAccounts: draftAccounts ?? undefined,
       }, {});
     const session = sideParentSessionId && planMode ? await patchChatSession(opened.id, { planMode }) : opened;
     const name = newProject?.trim();
@@ -2155,6 +2170,8 @@ export function ChatPanel({
         .catch((error: unknown) => showAlert(error instanceof Error ? error.message : String(error), "error"));
     }
     setLitDraft({ projectId, disabled: null });
+    setAccountsDraft(null);
+    if (sideParentSessionId && draftAccounts !== null) await patchSession(session, { delegateAccounts: draftAccounts });
     if (sideParentSessionId && draftLitSources !== null) {
       await mutSetChatLitSources.runAsHeadlessPromise(workspace, session.id, draftLitSources, {});
     }
@@ -4039,6 +4056,8 @@ export function ChatPanel({
                   disabled={switchingAgent || lockAgentSettings}
                   openRequest={modelPickerRequest}
                   canNudge={!embedded && !contentInert && !lockAgentSettings}
+                  delegateAccounts={delegateAccounts ?? undefined}
+                  onDelegateAccountsChange={setDelegateAccounts}
                   nativeOptions={openSession?.harness.startsWith("acp:") ? acpOptions.filter((option) => option.category !== "model") : []}
                   onSelectNativeOption={(optionId, value) => {
                     if (!openSession) return;

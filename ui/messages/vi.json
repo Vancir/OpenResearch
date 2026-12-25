@@ -1121,6 +1121,8 @@
   "model_picker_favorite_add": "Thêm vào mục yêu thích",
   "model_picker_favorite_remove": "Xóa khỏi mục yêu thích",
   "model_picker_favorites": "Yêu thích",
+  "model_picker_prefer_for_subagents": "Ưu tiên cho agent phụ",
+  "model_picker_prefer_for_subagents_agent": "Ưu tiên {agent} cho agent phụ",
   "model_picker_nudge_new": "Mới và miễn phí để sử dụng trong các thí nghiệm",
   "model_picker_nudge_trial": "Miễn phí dùng trong thí nghiệm trong thời gian có hạn",
   "model_picker_nudge_trial_until": "Miễn phí cho thí nghiệm đến {date}",

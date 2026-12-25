@@ -1121,6 +1121,8 @@
   "model_picker_favorite_add": "Añadir a favoritos",
   "model_picker_favorite_remove": "Quitar de favoritos",
   "model_picker_favorites": "Favoritos",
+  "model_picker_prefer_for_subagents": "Preferir para subagentes",
+  "model_picker_prefer_for_subagents_agent": "Preferir {agent} para subagentes",
   "model_picker_nudge_new": "Nuevo y gratis para usar en experimentos",
   "model_picker_nudge_trial": "Gratis para usar en experimentos por tiempo limitado",
   "model_picker_nudge_trial_until": "Gratis para experimentos hasta el {date}",

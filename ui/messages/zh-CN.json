@@ -1115,6 +1115,8 @@
   "model_picker_favorite_add": "添加到收藏",
   "model_picker_favorite_remove": "从收藏中移除",
   "model_picker_favorites": "收藏",
+  "model_picker_prefer_for_subagents": "子智能体优先使用",
+  "model_picker_prefer_for_subagents_agent": "子智能体优先使用 {agent}",
   "model_picker_nudge_new": "全新上线，可免费用于实验",
   "model_picker_nudge_trial": "限时免费用于实验",
   "model_picker_nudge_trial_until": "{date} 前可免费用于实验",

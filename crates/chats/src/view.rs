@@ -156,4 +156,7 @@ pub struct ChatSessionView {
     #[serde(default)]
     #[schemars(schema_with = "nullable::<bool>")]
     pub researching: Option<bool>,
+    #[serde(default)]
+    #[schemars(schema_with = "nullable::<Vec<String>>")]
+    pub delegate_accounts: Option<Vec<String>>,
 }

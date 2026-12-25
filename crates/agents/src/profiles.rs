@@ -20,6 +20,14 @@ pub fn harness_of(id: &str) -> Option<Harness> {
         .map(|spec| spec.id.clone())
 }
 
+pub fn harness_of_account(key: &str) -> Option<Harness> {
+    harness_of(key).or_else(|| {
+        key.parse::<Harness>().ok().filter(|harness| {
+            agent(harness).is_some_and(|agent| agent.spec().profile_prefix.is_some())
+        })
+    })
+}
+
 fn read() -> Result<BTreeMap<String, Profile>> {
     agents_shared::accounts::profiles::read(|id, harness| harness_of(id).as_ref() == Some(harness))
 }

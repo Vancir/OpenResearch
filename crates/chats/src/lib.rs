@@ -284,6 +284,12 @@ pub(crate) fn session_json_with(
             .map_err(|error| eprintln!("orx up: research of {}: {error:#}", s.id))
             .ok()
     });
+    let delegate_accounts = store.and_then(|store| {
+        ChatsDb(store)
+            .chat_delegate_accounts(&s.id)
+            .map_err(|error| eprintln!("orx up: sub-agent accounts of {}: {error:#}", s.id))
+            .ok()
+    });
     let paused = store.is_some_and(|store| {
         let paused_at = ChatsDb(store)
             .chat_paused_at(&s.id)
@@ -325,6 +331,7 @@ pub(crate) fn session_json_with(
         goal: s.goal.clone(),
         limit_timer_stopped,
         researching,
+        delegate_accounts,
     }
 }
 

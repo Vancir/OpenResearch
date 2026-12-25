@@ -1121,6 +1121,8 @@
   "model_picker_favorite_add": "पसंदीदा में जोड़ें",
   "model_picker_favorite_remove": "पसंदीदा से हटाएं",
   "model_picker_favorites": "पसंदीदा",
+  "model_picker_prefer_for_subagents": "सब-एजेंट के लिए प्राथमिकता",
+  "model_picker_prefer_for_subagents_agent": "सब-एजेंट के लिए {agent} को प्राथमिकता दें",
   "model_picker_nudge_new": "नया और प्रयोगों में इस्तेमाल के लिए मुफ़्त",
   "model_picker_nudge_trial": "सीमित समय के लिए प्रयोगों में इस्तेमाल के लिए मुफ़्त",
   "model_picker_nudge_trial_until": "{date} तक प्रयोगों के लिए मुफ़्त",

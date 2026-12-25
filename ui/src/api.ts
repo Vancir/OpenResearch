@@ -822,6 +822,7 @@ export interface ChatSessionPatch {
   goal?: string | null;
   agent?: AgentSelection;
   permissionMode?: string;
+  delegateAccounts?: string[];
 }
 
 export interface NativeChat {
@@ -1915,7 +1916,7 @@ export function createApi(
   const createChatSession = (
     projectId: string,
     harness: HarnessId,
-    opts: TurnOptions & { profile?: string | null; disabledLitSources?: LitSource[] } = {},
+    opts: TurnOptions & { profile?: string | null; disabledLitSources?: LitSource[]; delegateAccounts?: string[] } = {},
   ) =>
     call("chats.create", null, { projectId, harness, ...opts }).then((r) => r.session);
 

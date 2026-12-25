@@ -28,6 +28,15 @@
          limit_timer_stopped_at -> Nullable<BigInt>,
          created_at -> BigInt,
          updated_at -> BigInt,
+@@ -73,7 +73,7 @@
+         research_woke_at -> Nullable<BigInt>,
+         research_stopped_at -> Nullable<BigInt>,
+         research_goal -> Nullable<Text>,
+-        delegate_accounts -> Nullable<Binary>,
++        delegate_accounts -> Nullable<Jsonb>,
+     }
+ }
+ 
 @@ -128,7 +128,7 @@
          author_member_id -> Nullable<Text>,
          reply_to_post_id -> Nullable<BigInt>,

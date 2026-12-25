@@ -287,6 +287,10 @@ impl Chats {
             &session.id,
             ChatsDb(&store).chat_lit_sources(&parent.id)?.as_deref(),
         )?;
+        ChatsDb(&store).set_chat_delegate_accounts(
+            &session.id,
+            &ChatsDb(&store).chat_delegate_accounts(&parent.id)?,
+        )?;
         transaction.commit()?;
         if self.turns.state().deleting(&parent.id) || store.get_chat_session(&parent.id)?.is_none()
         {

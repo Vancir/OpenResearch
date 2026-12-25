@@ -1121,6 +1121,8 @@
   "model_picker_favorite_add": "Добавить в избранное",
   "model_picker_favorite_remove": "Удалить из избранного",
   "model_picker_favorites": "Избранное",
+  "model_picker_prefer_for_subagents": "Приоритет для субагентов",
+  "model_picker_prefer_for_subagents_agent": "Приоритет для субагентов: {agent}",
   "model_picker_nudge_new": "Новая, бесплатна для экспериментов",
   "model_picker_nudge_trial": "Бесплатна для экспериментов ограниченное время",
   "model_picker_nudge_trial_until": "Бесплатна для экспериментов до {date}",
