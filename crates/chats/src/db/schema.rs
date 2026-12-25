@@ -43,6 +43,7 @@ diesel::table! {
         research_woke_at -> Nullable<BigInt>,
         research_stopped_at -> Nullable<BigInt>,
         research_goal -> Nullable<Text>,
+        delegate_accounts -> Nullable<Jsonb>,
     }
 }
 

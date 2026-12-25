@@ -1,6 +1,7 @@
 import { readFileSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import type { Page, Route } from '@playwright/test'
+import type { Delegate, Step } from '../src/agent.ts'
 import type { Orx } from '../src/orx.ts'
 import { chatState, composer, expect, send, test, told } from '../src/test.ts'
 
@@ -1031,6 +1032,69 @@ test('a named Claude subscription shows Fable usage and chats independently of t
   await expect(page.getByText('They converge.')).toBeVisible()
   const init = messages(orx, '→', 'system').find((message) => message.subtype === 'init')
   expect(init.apiKeySource).toBe('none')
+})
+
+test("a chat's sub-agents run on the account it prefers until that account is out of usage", async ({ page, agent, launchOrx }) => {
+  const orx = await launchOrx({ claude: true })
+  await orx.onboard('', { harness: 'claude-code' })
+  const { id } = await addResearchProfile(orx, page)
+  const project = await orx.createProject('preferred-account')
+  await project.open(page)
+  const picker = page.getByRole('button', { name: /Agent and model for this chat/ })
+  const preferences = page.getByRole('group', { name: 'Prefer for sub-agents' })
+  const prefer = async (account: RegExp) => {
+    await picker.click()
+    await preferences.getByRole('button', { name: account }).click()
+    await expect(preferences.getByRole('button', { name: account })).toHaveAttribute('aria-pressed', 'true')
+    await expect(preferences.getByRole('button', { pressed: true })).toHaveCount(1)
+    await page.keyboard.press('Escape')
+    await expect(preferences).toBeHidden()
+  }
+  const newChat = async () => {
+    await page.getByRole('button', { name: 'New Chat', exact: true }).first().click()
+    await expect(page.getByRole('textbox', { name: /^Describe / })).toBeVisible()
+  }
+  const delegated = async (prompt: string, task: string, steps: Step[] = [{ say: `Done: ${task}` }], runs: Partial<Delegate> = { model: 'claude-fable-5-2' }) => {
+    agent.script(task, steps)
+    agent.script(prompt, [{ delegate: { ...runs, task, title: task, notify: false } }, { say: `Asked: ${task}` }])
+    await send(page, prompt)
+    await expect(page.getByText(`Asked: ${task}`)).toBeVisible()
+    const { sessions } = await (await page.request.get(`${orx.url}/api/chat/sessions?projectId=${project.id}`)).json()
+    const child = sessions.find((session: { title: string }) => session.title === task)
+    await expect.poll(async () => (await chatState(page, child.id)).messages.some(({ role }) => role === 'assistant')).toBe(true)
+    return child
+  }
+
+  await prefer(/Research/)
+  const indicator = page.locator('.model-picker').getByRole('button', { name: /^Prefer .*Research.* for sub-agents$/ })
+  await expect(indicator).toBeVisible()
+  expect(await delegated('Plan the study.', 'Read the first paper.')).toMatchObject({ profile: id, delegateAccounts: [id] })
+  expect(await delegated('Check the study.', 'Review the plan.', undefined, { review: true })).toMatchObject({ profile: id })
+  await page.reload()
+  await expect(indicator).toBeVisible()
+
+  await test.step('a new chat starts without one, and its sub-agents stay on its own account', async () => {
+    await newChat()
+    await expect(indicator).toBeHidden()
+    await picker.click()
+    await page.getByRole('button', { name: /Fable 5.2 on Research/ }).click()
+    expect(await delegated('Plan the ablation.', 'Read the second paper.')).toMatchObject({ profile: id, delegateAccounts: [] })
+  })
+
+  await test.step('the default account can be preferred from a chat on another one', async () => {
+    await prefer(/Claude Code/)
+    expect(await delegated('Extend the ablation.', 'Read the third paper.')).toMatchObject({ profile: null, delegateAccounts: ['claude-code'] })
+  })
+
+  await test.step('an account out of usage is passed over', async () => {
+    await newChat()
+    await picker.click()
+    await page.getByRole('button', { name: /Fable 5.2 on Claude Code/ }).click()
+    await prefer(/Research/)
+    expect(await delegated('Plan the sweep.', 'Read the fourth paper.', [{ usageLimit: 'both' }])).toMatchObject({ profile: id })
+    await expect.poll(async () => (await (await page.request.get(orx.url + '/api/usage')).json()).limits).not.toEqual([])
+    expect(await delegated('Extend the sweep.', 'Read the fifth paper.')).toMatchObject({ profile: null, delegateAccounts: [id] })
+  })
 })
 
 test('a queued Fable prompt can switch back to the running chat’s Sonnet model after reload', async ({ page, agent, launchOrx }) => {

@@ -151,7 +151,7 @@ tool!(
     EVERYONE,
     ModelsArgs,
     |cx, ModelsArgs {}| {
-        let models = models(&cx, None).await?;
+        let models = delegate_models(&cx, cx.agent()?, None).await?;
         if models.is_empty() {
             return Err(anyhow!(
                 "No agent is ready to run a delegate. The user can sign in to one in OpenResearch."
@@ -175,7 +175,7 @@ pub struct DelegateArgs {
     #[schemars(description = "The complete, standalone instructions for the delegate.")]
     task: String,
     #[schemars(
-        description = "Optional route from `models`, such as `openrouter`. Omit to use orx's order."
+        description = "Optional route from `models`, such as `openrouter`. Omit to use orx's order, which puts the account the user chose for this chat's sub-agents first."
     )]
     route: Option<String>,
     #[schemars(description = "Optional effort level from `models`. Omit for the route's default.")]
@@ -1501,7 +1501,8 @@ async fn swarm_swap_model(
         .filter(|reason| !reason.is_empty())
         .ok_or_else(|| anyhow!("`reason` is required: one line the board shows with the move."))?;
 
-    let available = models(state, None).await?;
+    let mut available = models(state, None).await?;
+    prefer_accounts(&caller.id, &mut available)?;
     let route = resolve_swarm_agent_route(&available, model_id, trimmed(&args.route))?;
     let target = crate::db::SwarmProvider {
         harness: route.harness.clone(),
@@ -1658,7 +1659,8 @@ async fn propose_swarm(state: &Cx, caller: &StoredChatSession, args: &Value) -> 
         if items.is_empty() {
             bail!("`agents` cannot be empty; include at least one model.");
         }
-        let available = models(state, None).await?;
+        let mut available = models(state, None).await?;
+        prefer_accounts(&caller.id, &mut available)?;
         if available.is_empty() {
             bail!(
                 "No agent is ready on this machine. The user can sign in to one in OpenResearch."
@@ -1771,7 +1773,7 @@ async fn delegate(state: &Cx, caller: &StoredChatSession, args: DelegateArgs) ->
         )
     } else {
         let model = required(model.unwrap_or_default(), "model")?;
-        let models = models(state, route_name).await?;
+        let models = delegate_models(state, caller, route_name).await?;
         let route = model_routes::resolve(&models, model, route_name).map_err(|e| anyhow!(e))?;
         if let Some(effort) = effort.filter(|effort| !route.efforts.iter().any(|e| e == effort)) {
             bail!(if route.efforts.is_empty() {
@@ -1810,12 +1812,36 @@ async fn delegate(state: &Cx, caller: &StoredChatSession, args: DelegateArgs) ->
     );
     if review {
         child.model = crate::native_model(&store, caller)?.or_else(|| caller.model.clone());
+        if !ChatsDb(&store)
+            .chat_delegate_accounts(&caller.id)?
+            .is_empty()
+        {
+            let preferred = delegate_models(state, caller, None)
+                .await?
+                .into_iter()
+                .filter_map(|model| model.routes.into_iter().next())
+                .find(|route| {
+                    route.harness == child.harness && Some(&route.model) == child.model.as_ref()
+                });
+            if let Some(route) = preferred {
+                child.profile_id = route.profile;
+            }
+        }
     }
     let created = match ChatsDb(&store).create_chat_session(&child) {
         Ok(()) => true,
         Err(_) if request.is_some() && store.get_chat_session(&child.id)?.is_some() => false,
         Err(error) => return Err(error),
     };
+    if created {
+        let copied = ChatsDb(&store)
+            .chat_delegate_accounts(&caller.id)
+            .and_then(|accounts| ChatsDb(&store).set_chat_delegate_accounts(&child.id, &accounts));
+        if let Err(error) = copied {
+            ChatsDb(&store).delete_chat_session(state.chat.leases(), &child.id)?;
+            return Err(error);
+        }
+    }
     if notify {
         if let Err(error) = ChatsDb(&store)
             .record_chat_delegate(&child.id, &caller.id, may_delegate)
@@ -2319,6 +2345,56 @@ async fn models(state: &Cx, requested: Option<&str>) -> Result<Vec<model_routes:
     model_routes::filter_agents(&mut catalog, &preferences.hidden_agents, requested)
         .map_err(|error| anyhow!(error))?;
     Ok(model_routes::models(&catalog, &preferences.hidden_models))
+}
+
+async fn delegate_models(
+    state: &Cx,
+    caller: &StoredChatSession,
+    requested: Option<&str>,
+) -> Result<Vec<model_routes::Model>> {
+    let mut models = models(state, requested).await?;
+    for model in &mut models {
+        if model.routes[0].harness == caller.harness {
+            model.routes.sort_by_key(|route| {
+                route.harness != caller.harness || route.profile != caller.profile_id
+            });
+        }
+    }
+    prefer_accounts(&caller.id, &mut models)?;
+    Ok(models)
+}
+
+fn prefer_accounts(chat: &str, models: &mut [model_routes::Model]) -> Result<()> {
+    let store = Store::open()?;
+    let accounts = ChatsDb(&store).chat_delegate_accounts(chat)?;
+    if accounts.is_empty() {
+        return Ok(());
+    }
+    let now = system::now_ms();
+    let limits = ChatsDb(&store).usage_limits()?;
+    let usable = |route: &model_routes::Route| {
+        let key = route
+            .profile
+            .clone()
+            .unwrap_or_else(|| route.harness.to_string());
+        let limited = limits.iter().any(|limit| {
+            limit.harness == route.harness
+                && limit.profile == route.profile
+                && limit.reset_at > now
+                && limit
+                    .model
+                    .as_ref()
+                    .is_none_or(|model| *model == route.model)
+        });
+        accounts.contains(&key)
+            && !limited
+            && agents::usage::exhausted_until(&route.harness, route.profile.as_deref())
+                .is_none_or(|until| until <= now)
+    };
+    for model in models {
+        model.routes.sort_by_cached_key(|route| !usable(route));
+    }
+    Ok(())
 }
 
 fn optional_text<'a>(args: &'a Value, key: &str) -> Option<&'a str> {

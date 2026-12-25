@@ -1121,6 +1121,8 @@
   "model_picker_favorite_add": "ఇష్టమైనవాటికి జోడించండి",
   "model_picker_favorite_remove": "ఇష్టమైనవాటి నుండి తీసివేయండి",
   "model_picker_favorites": "ఇష్టమైనవి",
+  "model_picker_prefer_for_subagents": "సబ్-ఏజెంట్‌లకు ప్రాధాన్యం",
+  "model_picker_prefer_for_subagents_agent": "సబ్-ఏజెంట్‌ల కోసం {agent}కు ప్రాధాన్యం ఇవ్వండి",
   "model_picker_nudge_new": "కొత్తది, ప్రయోగాల్లో ఉచితంగా ఉపయోగించవచ్చు",
   "model_picker_nudge_trial": "పరిమిత కాలం పాటు ప్రయోగాల్లో ఉచితంగా ఉపయోగించవచ్చు",
   "model_picker_nudge_trial_until": "{date} వరకు ప్రయోగాలకు ఉచితం",

@@ -3,7 +3,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import { homedir } from 'node:os'
 import path from 'node:path'
 import { createInterface } from 'node:readline'
-import type { SteerFault, Step } from './agent.ts'
+import type { Delegate, SteerFault, Step } from './agent.ts'
 
 type Event = Record<string, unknown>
 type Rpc = { id?: number; method?: string; params?: any; result?: any; error?: any }
@@ -118,6 +118,15 @@ function startBridge() {
   })
 }
 
+async function delegate(request: Delegate) {
+  const id = `toolu_${nextId++}`
+  assistant([{ type: 'tool_use', id, name: 'mcp__orx__delegate', input: request }])
+  bridge ??= startBridge()
+  const call = await bridge
+  const answer = await call('tools/call', { name: 'delegate', arguments: request })
+  toolResult(id, answer.result?.content[0].text ?? answer.error?.message, !answer.result || Boolean(answer.result.isError))
+}
+
 async function permission(name: string, input: object) {
   const id = `toolu_${nextId++}`
   assistant([{ type: 'tool_use', id, name, input }])
@@ -216,6 +225,7 @@ async function turn(uuid: string, text: string) {
     } else if ('think' in step) stream('thinking', step.think)
     else if ('run' in step) await bash(step.run)
     else if ('permission' in step) await permission('Bash', { command: step.permission })
+    else if ('delegate' in step) for (const request of [step.delegate].flat()) await delegate(request)
     else if ('plan' in step) await permission('ExitPlanMode', { plan: step.plan })
     else if ('question' in step || 'questions' in step) {
       const asked = 'questions' in step ? step.questions : [step]

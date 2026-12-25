@@ -105,11 +105,7 @@ pub fn delegate_session(
     let now = now_ms();
     let harness = route.map_or(&parent.harness, |route| &route.harness);
     StoredChatSession {
-        profile_id: route.and_then(|route| route.profile.clone()).or_else(|| {
-            (*harness == parent.harness)
-                .then(|| parent.profile_id.clone())
-                .flatten()
-        }),
+        profile_id: route.map_or_else(|| parent.profile_id.clone(), |route| route.profile.clone()),
         id,
         project_id: parent.project_id.clone(),
         harness: harness.clone(),

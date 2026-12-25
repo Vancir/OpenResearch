@@ -24,7 +24,8 @@ import { DirectionProvider } from "@base-ui/react/direction-provider";
 
 import { m } from "../paraglide/messages.js";
 import { getLocale } from "../paraglide/runtime.js";
-import { Brain, Check, ChevronDown, ChevronRight, ListChecks, Lock, LockOpen, Minus, Pencil, Plus, Rocket, Ruler, Settings, ShieldCheck, Turtle, Workflow, Zap, type LucideIcon } from "lucide-react";
+import { autoDir } from "../i18n";
+import { Brain, Check, ChevronDown, ChevronRight, ListChecks, Lock, LockOpen, Minus, Pencil, Plus, Rocket, Ruler, Settings, ShieldCheck, Turtle, Users, Workflow, Zap, type LucideIcon } from "lucide-react";
 import {
   modelLabel,
   reasoningFor,
@@ -308,6 +309,8 @@ export function ModelPicker({
   nativeOptions = [],
   onSelectNativeOption,
   canNudge = false,
+  delegateAccounts,
+  onDelegateAccountsChange,
   trigger,
 }: {
   value: ModelSelection | null;
@@ -326,6 +329,8 @@ export function ModelPicker({
   nativeOptions?: NativeOption[];
   onSelectNativeOption?: (optionId: string, value: string) => void;
   canNudge?: boolean;
+  delegateAccounts?: readonly string[];
+  onDelegateAccountsChange?: (accounts: string[]) => void;
   trigger?: ReactElement;
 }) {
   const { portalContainer } = useContext(WorkspaceDomContext);
@@ -350,6 +355,18 @@ export function ModelPicker({
     ),
     [catalog, providers, endpoints, uiState?.hiddenModels, pickedHarness, pickedProfile, pickedModel, sessionHarness],
   );
+  const accounts = onDelegateAccountsChange
+    ? agents.filter((agent) => !agent.provider && agents.some((other) => other !== agent && other.harness.id === agent.harness.id))
+    : [];
+  const preferredAccounts = accounts.filter((agent) => delegateAccounts?.includes(agent.key));
+  const preferredHint = m.model_picker_prefer_for_subagents_agent({
+    agent: new Intl.ListFormat(getLocale()).format(preferredAccounts.map((agent) => autoDir(agent.name))),
+  });
+  const toggleAccount = (agent: PickerAgent) => {
+    const others = catalog.filter((h) => h.id !== agent.harness.id).map(harnessKey);
+    const kept = (delegateAccounts ?? []).filter((key) => others.includes(key));
+    onDelegateAccountsChange?.(preferredAccounts.includes(agent) ? kept : [...kept, agent.key]);
+  };
   const favorites = useMemo(() => new Set(uiState?.favoriteModels ?? []), [uiState]);
   const releases = feed?.releases ?? NO_RELEASES;
   const released = newLines(lines, releases, Date.now());
@@ -579,6 +596,14 @@ export function ModelPicker({
         className="model-picker relative inline-flex min-w-0 items-center gap-0.5"
         data-onboarding={trigger ? undefined : "model-picker"}
       >
+        {preferredAccounts.length > 0 && (
+          <Tooltip interactive content={preferredHint} className="rounded-md">
+            <button type="button" disabled={disabled} className={PILL} aria-label={preferredHint} onClick={openModels}>
+              <Users size={14} aria-hidden="true" className="shrink-0" />
+              {preferredAccounts.map((agent) => <AgentIconTile key={agent.key} icon={agent.icon} brand={agent.brand} size="sm" />)}
+            </button>
+          </Tooltip>
+        )}
         <Popover.Root
           open={!disabled && menu === "model"}
           onOpenChange={(open) => {
@@ -694,6 +719,34 @@ export function ModelPicker({
                     );
                   })}
                 </ModelList>
+                {accounts.length > 0 && (
+                  <div role="group" aria-label={m.model_picker_prefer_for_subagents()} className="flex shrink-0 items-center gap-2 border-t border-border-variant py-1 ps-3 pe-9 text-sm">
+                    <span className="min-w-0 flex-1 truncate text-subtext">{m.model_picker_prefer_for_subagents()}</span>
+                    <span className="flex max-w-3/5 flex-wrap items-center justify-end">
+                      {accounts.map((agent) => {
+                        const preferred = preferredAccounts.includes(agent);
+                        return (
+                          <Tooltip key={agent.key} interactive content={agent.name} className="rounded-md">
+                            <button
+                              type="button"
+                              aria-label={m.model_picker_prefer_for_subagents_agent({ agent: autoDir(agent.name) })}
+                              aria-pressed={preferred}
+                              onClick={() => toggleAccount(agent)}
+                              className={cn(
+                                "grid h-7 w-6 place-items-center rounded-md outline-none transition-opacity focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-focus",
+                                !preferred && "opacity-50 hover:opacity-100",
+                              )}
+                            >
+                              <span className={cn("rounded-md", preferred && "ring-1 ring-accent-blue-strong")}>
+                                <AgentIconTile icon={agent.icon} brand={agent.brand} size="xs" />
+                              </span>
+                            </button>
+                          </Tooltip>
+                        );
+                      })}
+                    </span>
+                  </div>
+                )}
               </Popover.Popup>
             </Popover.Positioner>
           </Popover.Portal>

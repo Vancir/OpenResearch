@@ -94,6 +94,32 @@ impl ChatsDb<'_> {
             > 0)
     }
 
+    pub fn chat_delegate_accounts(self, id: &str) -> Result<Vec<String>> {
+        use schema::chat_sessions;
+        let json: Option<serde_json::Value> = chat_sessions::table
+            .find(id)
+            .select(chat_sessions::delegate_accounts)
+            .first(&mut *self.conn())
+            .optional()?
+            .flatten();
+        let Some(json) = json else {
+            return Ok(Vec::new());
+        };
+        serde_json::from_value(json)
+            .with_context(|| format!("The sub-agent accounts saved for chat {id} are unreadable."))
+    }
+
+    pub fn set_chat_delegate_accounts(self, id: &str, accounts: &[String]) -> Result<bool> {
+        use schema::chat_sessions;
+        let json = (!accounts.is_empty())
+            .then(|| serde_json::to_value(accounts))
+            .transpose()?;
+        Ok(diesel::update(chat_sessions::table.find(id))
+            .set(chat_sessions::delegate_accounts.eq(json))
+            .execute(&mut *self.conn())?
+            > 0)
+    }
+
     pub fn create_chat_session(self, s: &StoredChatSession) -> Result<()> {
         use schema::chat_sessions as c;
         let tx = self.begin_immediate()?;

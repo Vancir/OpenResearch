@@ -1115,6 +1115,8 @@
   "model_picker_favorite_add": "افزودن به برگزیده‌ها",
   "model_picker_favorite_remove": "حذف از برگزیده‌ها",
   "model_picker_favorites": "موارد دلخواه",
+  "model_picker_prefer_for_subagents": "اولویت برای عامل‌های فرعی",
+  "model_picker_prefer_for_subagents_agent": "اولویت با {agent} برای عامل‌های فرعی",
   "model_picker_nudge_new": "جدید و رایگان برای استفاده در آزمایش‌ها",
   "model_picker_nudge_trial": "برای مدتی محدود رایگان برای استفاده در آزمایش‌ها",
   "model_picker_nudge_trial_until": "تا {date} برای آزمایش‌ها رایگان",

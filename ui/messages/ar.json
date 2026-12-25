@@ -1120,6 +1120,8 @@
   "model_picker_favorite_add": "إضافة إلى المفضلة",
   "model_picker_favorite_remove": "إزالة من المفضلة",
   "model_picker_favorites": "المفضلة",
+  "model_picker_prefer_for_subagents": "الأولوية للوكلاء الفرعيين",
+  "model_picker_prefer_for_subagents_agent": "إعطاء الأولوية إلى {agent} للوكلاء الفرعيين",
   "model_picker_nudge_new": "جديد ومجاني للاستخدام في التجارب",
   "model_picker_nudge_trial": "مجاني للاستخدام في التجارب لفترة محدودة",
   "model_picker_nudge_trial_until": "مجاني للتجارب حتى {date}",

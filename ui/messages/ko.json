@@ -1121,6 +1121,8 @@
   "model_picker_favorite_add": "즐겨찾기에 추가",
   "model_picker_favorite_remove": "즐겨찾기에서 제거",
   "model_picker_favorites": "즐겨찾기",
+  "model_picker_prefer_for_subagents": "하위 에이전트에 우선 사용",
+  "model_picker_prefer_for_subagents_agent": "하위 에이전트에 {agent} 우선 사용",
   "model_picker_nudge_new": "새로 나온 모델, 실험에 무료로 사용 가능",
   "model_picker_nudge_trial": "기간 한정으로 실험에 무료로 사용 가능",
   "model_picker_nudge_trial_until": "{date}까지 실험에 무료",

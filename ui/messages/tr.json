@@ -1147,6 +1147,8 @@
   "model_picker_favorite_add": "Favorilere ekle",
   "model_picker_favorite_remove": "Favorilerden çıkar",
   "model_picker_favorites": "Favoriler",
+  "model_picker_prefer_for_subagents": "Alt ajanlar için öncelikli",
+  "model_picker_prefer_for_subagents_agent": "Alt ajanlar için {agent} öncelikli olsun",
   "model_picker_nudge_new": "Yeni ve deneylerde ücretsiz",
   "model_picker_nudge_trial": "Sınırlı bir süre deneylerde ücretsiz",
   "model_picker_nudge_trial_until": "{date} tarihine kadar deneylerde ücretsiz",

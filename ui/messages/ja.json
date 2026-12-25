@@ -1121,6 +1121,8 @@
   "model_picker_favorite_add": "お気に入りに追加",
   "model_picker_favorite_remove": "お気に入りから削除",
   "model_picker_favorites": "お気に入り",
+  "model_picker_prefer_for_subagents": "サブエージェントで優先",
+  "model_picker_prefer_for_subagents_agent": "サブエージェントで {agent} を優先",
   "model_picker_nudge_new": "新登場。実験に無料で使えます",
   "model_picker_nudge_trial": "期間限定で実験に無料で使えます",
   "model_picker_nudge_trial_until": "{date}まで実験に無料",

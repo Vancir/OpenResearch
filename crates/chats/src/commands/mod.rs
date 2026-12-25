@@ -677,6 +677,8 @@ pub struct CreateChatSessionReq {
     reasoning_level: Option<String>,
     #[serde(default)]
     disabled_lit_sources: Option<Vec<String>>,
+    #[serde(default)]
+    delegate_accounts: Option<Vec<String>>,
 }
 
 pub fn new_chat_settings(
@@ -790,6 +792,7 @@ pub fn new_chat_settings(
         plan_mode: false,
         reasoning_level,
         disabled_lit_sources: None,
+        delegate_accounts: None,
     })
 }
 
@@ -907,6 +910,7 @@ impl Command for CreateChatSession {
                 preferences.preferred_agent = pinned;
             }
             let disabled_lit_sources = req.disabled_lit_sources.take();
+            let delegate_accounts = req.delegate_accounts.take();
             req = new_chat_settings(req.project_id, preferences, &catalog).map_err(|error| {
                 if from_project {
                     bad_request("This project's agent for new chats is unavailable. Check its installation and sign-in, or choose another agent in Project settings.")
@@ -915,6 +919,7 @@ impl Command for CreateChatSession {
                 }
             })?;
             req.disabled_lit_sources = disabled_lit_sources;
+            req.delegate_accounts = delegate_accounts;
         }
         let harness = req
             .harness
@@ -961,6 +966,8 @@ impl Command for CreateChatSession {
             .map(state.wiring.lit_sources)
             .transpose()
             .map_err(bad_request)?;
+        let delegate_accounts = req.delegate_accounts.unwrap_or_default();
+        check_delegate_accounts(&delegate_accounts)?;
         let session = StoredChatSession {
             profile_id: req.profile,
             id: format!("chat_{}", uuid::Uuid::new_v4()),
@@ -989,6 +996,9 @@ impl Command for CreateChatSession {
         ChatsDb(&store).create_chat_session(&session)?;
         if let Some(disabled) = &disabled_lit_sources {
             ChatsDb(&store).set_chat_lit_sources(&session.id, Some(disabled))?;
+        }
+        if !delegate_accounts.is_empty() {
+            ChatsDb(&store).set_chat_delegate_accounts(&session.id, &delegate_accounts)?;
         }
         state.chat.emit_session(Some(session.clone())).await;
         Ok(SessionReply {
@@ -1229,6 +1239,7 @@ pub struct UpdateChatSessionReq {
     #[schemars(with = "Option<Value>")]
     autonomy: Option<serde::de::IgnoredAny>,
     notify_parent: Option<bool>,
+    delegate_accounts: Option<Vec<String>>,
 }
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
@@ -1306,6 +1317,20 @@ pub fn check_agent(agent: &account::StoredAgentSelection) -> Result<(), ApiError
             .is_none()
     }) {
         return Err(bad_request("invalid speed for the selected agent"));
+    }
+    Ok(())
+}
+
+fn check_delegate_accounts(accounts: &[String]) -> Result<(), ApiError> {
+    let mut harnesses = HashSet::new();
+    for account in accounts {
+        let harness = agents::profiles::harness_of_account(account)
+            .ok_or_else(|| bad_request("Choose an existing agent account"))?;
+        if !harnesses.insert(harness) {
+            return Err(bad_request(
+                "Choose one account per agent for sub-agents to use first",
+            ));
+        }
     }
     Ok(())
 }
@@ -1446,6 +1471,15 @@ impl Command for UpdateChatSession {
                 .chat
                 .set_permission_mode(&id, &permission_mode)
                 .await?
+                .ok_or_else(|| not_found("chat session"))?
+        } else if let Some(accounts) = req.delegate_accounts {
+            check_delegate_accounts(&accounts)?;
+            let store = Store::open()?;
+            ChatsDb(&store).set_chat_delegate_accounts(&id, &accounts)?;
+            state
+                .chat
+                .emit_session(store.get_chat_session(&id)?)
+                .await
                 .ok_or_else(|| not_found("chat session"))?
         } else if req.autonomy.is_some() {
             Store::open()?
