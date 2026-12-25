@@ -1142,6 +1142,7 @@ export function ChatPanel({
   const delegateAccounts = openSession
     ? openSession.delegateAccounts
     : draftAccounts ?? sessions.find((session) => session.id === sideParentSessionId)?.delegateAccounts;
+  const canPreferAccounts = sessions.every((session) => session.delegateAccounts !== undefined);
   const setDelegateAccounts = (accounts: string[]) => {
     if (!openSession) {
       setAccountsDraft({ key: stashKey, accounts });
@@ -4057,7 +4058,7 @@ export function ChatPanel({
                   openRequest={modelPickerRequest}
                   canNudge={!embedded && !contentInert && !lockAgentSettings}
                   delegateAccounts={delegateAccounts ?? undefined}
-                  onDelegateAccountsChange={setDelegateAccounts}
+                  onDelegateAccountsChange={canPreferAccounts ? setDelegateAccounts : undefined}
                   nativeOptions={openSession?.harness.startsWith("acp:") ? acpOptions.filter((option) => option.category !== "model") : []}
                   onSelectNativeOption={(optionId, value) => {
                     if (!openSession) return;
