@@ -32,8 +32,11 @@ export function createChatQueries(
         ...row, contextUsage: row.contextUsage ?? usage?.get(row.id),
       }));
     }, (incoming, current, changed) => {
-      const summaries = new Map(incoming.map((row) => [row.id, row.awaitingInput]));
-      return mergeLiveList(incoming, current, changed).map((row) => ({ ...row, awaitingInput: summaries.get(row.id) ?? row.awaitingInput }));
+      const summaries = new Map(incoming.map((row) => [row.id, row]));
+      return mergeLiveList(incoming, current, changed).map((row) => {
+        const summary = summaries.get(row.id);
+        return summary ? { ...row, awaitingInput: summary.awaitingInput ?? row.awaitingInput, background: summary.background } : row;
+      });
     }),
     staleTime: 30_000,
   });
@@ -125,6 +128,14 @@ export function createChatQueries(
       refetchOnWindowFocus: "always",
     });
   };
+
+  const getBackgroundTaskOutputQuery = (sessionId: string, taskId: string) => queryOptions({
+    queryKey: workspaceKey("backgroundTaskOutput", sessionId, taskId),
+    queryFn: ({ signal }) => api.getBackgroundTaskOutput(sessionId, taskId, signal),
+    refetchInterval: (query) => query.state.error ? false : 1500,
+    retry: false,
+    gcTime: 0,
+  });
 
   const getFullChatMessagesQuery = (sessionId: string) => getChatMessagesQuery(sessionId, "full");
 
@@ -262,6 +273,7 @@ export function createChatQueries(
     listAllChatSessionsQuery,
     chatSearchQuery,
     getChatMessagesQuery,
+    getBackgroundTaskOutputQuery,
     getFullChatMessagesQuery,
     loadEarlierMessages,
     getSubagentTranscriptQuery,
@@ -694,6 +706,15 @@ export const mutSelectChatBranch = mutations.define({
   describe: "switch fork",
   describeResult: null,
   refetchOnSuccess: false,
+});
+
+export const mutPrioritizeQueuedMessage = mutations.define({
+  id: "chat/queue/prioritize",
+  mutate: (ws: Workspace, sessionId: string, itemId: string) => ws.api.prioritizeQueuedMessage(sessionId, itemId),
+  optimistic: () => {},
+  key: ({ args: [ws, sessionId] }) => [ws.identity, sessionId],
+  describe: "move the message to the front of the queue",
+  describeResult: null,
 });
 
 export const mutCancelQueuedMessage = mutations.define({

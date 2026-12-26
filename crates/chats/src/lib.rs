@@ -540,7 +540,7 @@ enum Admitted {
 
 pub(crate) enum TurnAdmission {
     QueueIfBusy,
-    Queue,
+    Queue(Option<queue::TaskDependency>),
     RejectIfBusy,
     Preclaimed(Reservation),
     FlagWake(Reservation),
@@ -1225,6 +1225,7 @@ impl Chats {
         }
         self.resuming_quit_turns
             .store(false, std::sync::atomic::Ordering::SeqCst);
+        self.check_queued_dependencies();
         self.resume_persisted_queues();
         self.arm_usage_limits();
     }
@@ -2081,8 +2082,13 @@ impl Chats {
                     None => return Err(anyhow!("session is busy — interrupt it first")),
                 }
             }
-            TurnAdmission::QueueIfBusy | TurnAdmission::Queue => {
-                let explicit_queue = matches!(admission, TurnAdmission::Queue);
+            TurnAdmission::QueueIfBusy | TurnAdmission::Queue(_) => {
+                let explicit_queue = matches!(admission, TurnAdmission::Queue(_));
+                let after_task = match admission {
+                    TurnAdmission::Queue(task) => task,
+                    _ => None,
+                };
+                let dependent = after_task.is_some();
                 let mut slot = self.turns.admit(session_id).await;
                 let admitted = (|| -> Result<Admitted> {
                     let slot = &mut slot;
@@ -2114,7 +2120,10 @@ impl Chats {
                         .lock()
                         .unwrap()
                         .get(session_id)
-                        .is_some_and(|queue| !queue.is_empty());
+                        .and_then(|queue| queue.front())
+                        .is_some_and(|head| {
+                            explicit_queue || !orx.is_empty() || head.after_task.is_none()
+                        });
                     let limited = matches!(images, TurnAttachments::Attached(_))
                         && ChatsDb(&store)
                             .usage_limit(
@@ -2125,7 +2134,8 @@ impl Chats {
                             .is_some();
                     let paused = self.is_paused(session_id);
                     let lifts_pause = paused && !explicit_queue && orx.is_empty();
-                    let should_queue = slot.occupied().is_some()
+                    let should_queue = dependent
+                        || slot.occupied().is_some()
                         || (paused && !lifts_pause)
                         || (has_queued && !lifts_pause)
                         || self.waits_for_sign_in(session_id)
@@ -2210,6 +2220,7 @@ impl Chats {
                             dispatch_attempts: 0,
                             dispatch_error: None,
                             next_retry_at: None,
+                            after_task,
                             agent: None,
                         };
                         ChatsDb(&store).insert_queued_chat_message(&StoredQueuedChatMessage {
@@ -2256,6 +2267,9 @@ impl Chats {
                     Admitted::Done(submission) => return Ok(submission),
                     Admitted::Queued { busy, lifts_pause } => {
                         self.emit_queued(session_id);
+                        if dependent {
+                            self.check_task_dependencies(session_id);
+                        }
                         if let Some(session) = store.get_chat_session(session_id)? {
                             self.emit(ChatEvent::ChatSession {
                                 session: Box::new(session_json(&session, busy)),
@@ -3258,6 +3272,7 @@ async fn keep_reconciling(chat: Arc<Chats>) {
         if let Err(err) = chat.reconcile_expired_turn_leases().await {
             eprintln!("orx up: could not reconcile expired chat turns: {err}");
         }
+        chat.check_queued_dependencies();
         chat.apply_project_moves().await;
     }
 }

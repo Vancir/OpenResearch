@@ -46,6 +46,7 @@ import {
   mutRecoverChatTurn,
   mutRespondChat,
   mutResumeChat,
+  mutPrioritizeQueuedMessage,
   mutRetryQueuedMessage,
   mutRunShellCommand,
   mutSelectChatBranch,
@@ -78,6 +79,7 @@ import { readClipboardImage } from "../clipboardImage";
 import { autoDir, fmtClock, ltr } from "../i18n";
 import {
   ArrowDown,
+  ArrowUpToLine,
   ArrowLeft,
   Bell,
   BookOpen,
@@ -165,7 +167,7 @@ import { CITED_ID } from "../agentMessages";
 import { PlanStrip } from "./PlanStrip";
 import { useComposerFocus } from "./useComposerFocus";
 import { RunBanner } from "./run/RunBanner";
-import { BackgroundTaskBanner } from "./BackgroundTaskBanner";
+import { BackgroundTaskBanner, TaskWait } from "./BackgroundTaskBanner";
 import { LimitBanner } from "./LimitBanner";
 import type { ShownRun } from "../runMonitor/types";
 import { PerTokenWarning } from "./PerTokenWarning";
@@ -585,6 +587,8 @@ export function ChatPanel({
     });
   }, [setScopedQueryData, queryClient, sessionsOptions]);
   const activeId = activeSessionId;
+  const [waitingFor, setWaitingFor] = useState<{ sessionId: string; id: string; name: string }>();
+  const after = waitingFor && waitingFor.sessionId === activeId ? waitingFor : undefined;
   const delegatesRef = useRef<DelegateRow[]>(EMPTY_DELEGATES);
   const chatLinks = useMemo<ChatLinks | null>(
     () => (chatInfo && onOpenDelegate && onOpenMessage ? { chat: chatInfo, onOpenChat: onOpenDelegate, onOpenMessage } : null),
@@ -1971,7 +1975,7 @@ export function ChatPanel({
     const clientTurnId = `ct_${crypto.randomUUID()}`;
     const takeover = openSession && effective && (effective.harness !== openSession.harness
       || (effective.profile ?? null) !== (openSession.profile ?? null)) ? effective : undefined;
-    const mode = queue && (busy || paused) && !takeover
+    const mode = after || (queue && (busy || paused) && !takeover)
       ? "queue"
       : busy && canSteerTurn && !queue && !takeover && !planRequested && !goalRequested
         ? "steer"
@@ -2017,7 +2021,7 @@ export function ChatPanel({
         );
       });
     };
-    const busySend = busy || (paused && mode === "queue") || !!turnOpts.agent || compactFirst;
+    const busySend = !!after || busy || (paused && mode === "queue") || !!turnOpts.agent || compactFirst;
     if (busySend) {
       if (!activeId || !activeHarness?.agentReady || confirmedEmpty) {
         clearFailedPlanCommand();
@@ -2106,7 +2110,7 @@ export function ChatPanel({
           }
           if (goalRequested) {
             const session = await patchChatSession(targetSessionId, { goal: text });
-            setSessions((current) => current.map((candidate) => candidate.id === session.id ? session : candidate));
+            setSessions((current) => current.map((candidate) => candidate.id === session.id ? { background: candidate.background, ...session } : candidate));
           }
           assertNotCancelled(signal);
           markSubmitted();
@@ -2119,9 +2123,11 @@ export function ChatPanel({
             attachmentRefs.length ? attachmentRefs : undefined,
             wireAnnotations,
             mode ?? (steersIfRunning ? "steer" : undefined),
+            after?.id,
           );
         });
       });
+      if (after) setWaitingFor((current) => current === after ? undefined : current);
       finishSentMessage();
       const refresh = "turn" in response
         ? response.turn.existing || (!busySend && response.turn.queued)
@@ -2362,6 +2368,7 @@ export function ChatPanel({
   const compacting = compaction === "running" || (compaction === "completed" && !usageLimit && !limitTimerStopped);
   const sentBehindCompaction = compacting && queued[0] && queued[0].dispatchState === "queued" ? queued[0] : null;
   const parked = sentBehindCompaction ? queued.slice(1) : queued;
+  const canStartQueued = (paused || (!busy && queued.some((item) => item.afterTask))) && !usageLimit && !limitTimerStopped && !limitTurn;
   const pendingSent = sentBehindCompaction ? [sentBehindCompaction, ...unreadSteers] : unreadSteers;
   const firstBlockedQueueIndex = parked.findIndex((item) => item.dispatchState === "blocked");
 
@@ -3068,7 +3075,7 @@ export function ChatPanel({
                     />
                   ))}
                   {unreadSteers.length > 0 || !sentBehindCompaction ? (
-                    <span role="status" className="tool-running-shimmer -mt-3 ms-auto px-1 text-xs">{m.chat_sending()}</span>
+                    <span role="status" className="-mt-3 ms-auto px-1 text-end text-xs text-subtext">{m.chat_waiting_for_receipt()}</span>
                   ) : (
                     <div className="-mt-3 ms-auto flex items-center gap-2 px-1 text-xs">
                       <span role="status" className="tool-running-shimmer">{m.chat_sends_after_compacting()}</span>
@@ -3147,7 +3154,19 @@ export function ChatPanel({
               onOpenRunPage={onOpenRunPage}
             />
           )}
-          {!busy && activeId && <BackgroundTaskBanner sessionId={activeId} background={activeSession?.background} />}
+          {activeId && activeSession?.background && (!busy || activeSession.background.tasks?.some((task) => !task.chat)) && (
+            <BackgroundTaskBanner
+              key={activeId}
+              sessionId={activeId}
+              background={activeSession.background}
+              after={after?.id}
+              onWait={(task) => {
+                setWaitingFor(task ? { sessionId: activeId, id: task.id, name: task.name || task.id } : undefined);
+                composerRef.current?.focus();
+              }}
+            />
+          )}
+          {after && <TaskWait name={after.name} onClear={() => setWaitingFor(undefined)} />}
           {/* Inside the composer so the composer's popovers (mode/model pickers,
             z 50 within this stacking context) layer above the strip — as a
             sibling, the composer's own z-index: 4 capped them below it. */}
@@ -3179,8 +3198,7 @@ export function ChatPanel({
           {parked.length > 0 && (
             <div className="composer-queued flex flex-col gap-1 mb-2.5">
               {parked.map((q, index) => {
-                const canStartPaused = paused && !usageLimit && !limitTimerStopped && !(limitTurn && !usageLimit);
-                const canSendNow = q.dispatchState === "queued" && ((canSteerTurn && q.canSteer === true) || canStartPaused);
+                const canSendNow = q.dispatchState === "queued" && ((canSteerTurn && q.canSteer === true) || canStartQueued);
                 const editing = editingQueued?.sessionId === activeId && editingQueued.id === q.id ? editingQueued : null;
                 return (
                 <div
@@ -3217,7 +3235,12 @@ export function ChatPanel({
                       {q.text}
                     </span>
                   )}
-                  {q.dispatchState !== "blocked" && !canSendNow && !editing && (
+                  {q.afterTask && !editing && (
+                    <span className="max-w-48 truncate text-muted" title={q.afterTask}>
+                      {m.chat_task_after({ name: autoDir(activeSession?.background?.tasks?.find((task) => task.id === q.afterTask)?.name || q.afterTask) })}
+                    </span>
+                  )}
+                  {!q.afterTask && q.dispatchState !== "blocked" && !canSendNow && !editing && (
                     <span className="shrink-0 text-sm text-muted">
                       {q.dispatchState === "retrying" ? queuedRetryLabel(q.nextRetryAt, queueClock)
                         : limitTimerStopped || (limitTurn && !usageLimit) ? m.chat_queued_waiting()
@@ -3259,6 +3282,18 @@ export function ChatPanel({
                           >
                             <Pencil size={12} />
                           </button>
+                        </Tooltip>
+                      )}
+                      {activeId && index > 0 && parked.slice(0, index + 1).every((item) => item.dispatchState === "queued" && item.canEdit) && (
+                        <Tooltip interactive content={m.chat_queue_first()}>
+                          <IconButton
+                            aria-label={m.chat_queue_first()}
+                            onClick={() => mutPrioritizeQueuedMessage.runWithOptions(workspace, activeId, q.id, {
+                              onError: (error) => setSettingsError(error instanceof Error ? error.message : String(error)),
+                            })}
+                          >
+                            <ArrowUpToLine size={14} aria-hidden="true" />
+                          </IconButton>
                         </Tooltip>
                       )}
                       {canSendNow && (
