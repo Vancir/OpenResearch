@@ -126,3 +126,39 @@ test('a restored sub-agent tab stops showing progress after a stale first read a
   await expect(running).toHaveCount(0)
   expect(reads).toBe(2)
 })
+
+test('the sub-agent menu follows nested updates across shared thread prefixes', async ({ page, agent, project }) => {
+  await project.open(page)
+  agent.script('Inspect the readers.', [{ say: 'Readers ready.' }])
+  await send(page, 'Inspect the readers.')
+  await expect(page.getByText('Readers ready.')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Stop', exact: true })).toBeHidden()
+  const spawn = (description: string, agentThreadIds: string[]): WirePart => ({
+    id: description, type: 'tool', tool: 'subagent',
+    state: { status: 'completed', input: { description, agentThreadIds, tool: 'spawnAgent' } },
+  })
+  const parts: WirePart[] = [
+    spawn('Outer reader', ['team', 'other']),
+    { id: 'nested', type: 'tool', tool: 'wrapper', children: [spawn('Inner reader', ['team:one'])] },
+    { id: 'report', type: 'tool', tool: 'result', state: { status: 'error' },
+      children: [{ id: 'team:one:report', type: 'text', text: 'Partial result.' }] },
+    { id: 'finish', type: 'tool', tool: 'subagent', state: { status: 'completed', input: { agentThreadIds: ['other'], tool: 'wait' } },
+      children: [{ id: 'other:report', type: 'text', text: 'Final result.' }] },
+  ]
+  await page.route('**/api/chat/sessions/*/messages', async (route) => {
+    const response = await route.fetch()
+    const data = await response.json()
+    await route.fulfill({ response, json: { ...data, messages: [...data.messages, { id: 'readers', role: 'assistant', createdAt: 1, parts }] } })
+  })
+  await page.getByRole('button', { name: 'New tab' }).click()
+  await page.getByRole('menuitem', { name: /^Sub-agents/ }).click()
+  const rows = page.getByRole('menu', { name: 'Sub-agents' }).getByRole('menuitem')
+  await expect(rows).toHaveCount(2)
+  await expect(rows.filter({ hasText: 'Inner reader' })).toHaveText(/Failed$/)
+  const outer = rows.filter({ hasText: 'Outer reader' })
+  await expect(outer).toHaveText(/Finished$/)
+  await outer.click()
+  const tab = page.locator('.subagent-tab-content')
+  await expect(tab.getByText('Partial result.')).toBeVisible()
+  await expect(tab.getByText('Final result.')).toBeVisible()
+})
