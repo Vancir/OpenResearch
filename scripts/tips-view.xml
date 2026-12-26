@@ -1,0 +1,43 @@
+<signal name="linear_cold" label="线性 · 冷缓存首屏" unit="×" digits="2" better="higher" />
+<signal name="early_cold" label="早期原路径 · 冷缓存首屏" unit="×" digits="2" better="higher" />
+<signal name="early_alt_cold" label="早期备用路径 · 冷缓存首屏" unit="×" digits="2" better="higher" />
+<signal name="late_cold" label="近期原路径 · 冷缓存首屏" unit="×" digits="2" better="higher" />
+<signal name="late_alt_cold" label="近期备用路径 · 冷缓存首屏" unit="×" digits="2" better="higher" />
+<signal name="linear_warm" label="线性 · 同页刷新首屏" unit="×" digits="2" better="higher" />
+<signal name="early_warm" label="早期原路径 · 同页刷新首屏" unit="×" digits="2" better="higher" />
+<signal name="early_alt_warm" label="早期备用路径 · 同页刷新首屏" unit="×" digits="2" better="higher" />
+<signal name="late_warm" label="近期原路径 · 同页刷新首屏" unit="×" digits="2" better="higher" />
+<signal name="late_alt_warm" label="近期备用路径 · 同页刷新首屏" unit="×" digits="2" better="higher" />
+<signal name="early_switch" label="早期原路径 · 切换到另一分支" unit="×" digits="2" better="higher" />
+<signal name="early_alt_switch" label="早期备用路径 · 切换到另一分支" unit="×" digits="2" better="higher" />
+<signal name="late_switch" label="近期原路径 · 切换到另一分支" unit="×" digits="2" better="higher" />
+<signal name="late_alt_switch" label="近期备用路径 · 切换到另一分支" unit="×" digits="2" better="higher" />
+<signal name="linear_cold_finish" label="线性 · 冷缓存历史传输完成" unit="×" digits="2" better="higher" />
+<signal name="early_cold_finish" label="早期原路径 · 冷缓存历史传输完成" unit="×" digits="2" better="higher" />
+<signal name="early_alt_cold_finish" label="早期备用路径 · 冷缓存历史传输完成" unit="×" digits="2" better="higher" />
+<signal name="late_cold_finish" label="近期原路径 · 冷缓存历史传输完成" unit="×" digits="2" better="higher" />
+<signal name="late_alt_cold_finish" label="近期备用路径 · 冷缓存历史传输完成" unit="×" digits="2" better="higher" />
+<signal name="linear_warm_finish" label="线性 · 刷新历史传输完成" unit="×" digits="2" better="higher" />
+<signal name="early_warm_finish" label="早期原路径 · 刷新历史传输完成" unit="×" digits="2" better="higher" />
+<signal name="early_alt_warm_finish" label="早期备用路径 · 刷新历史传输完成" unit="×" digits="2" better="higher" />
+<signal name="late_warm_finish" label="近期原路径 · 刷新历史传输完成" unit="×" digits="2" better="higher" />
+<signal name="late_alt_warm_finish" label="近期备用路径 · 刷新历史传输完成" unit="×" digits="2" better="higher" />
+<signal name="linear_body" label="线性 · 历史正文体积比" unit="×" digits="2" better="higher" />
+<signal name="early_body" label="早期原路径 · 历史正文体积比" unit="×" digits="2" better="higher" />
+<signal name="early_alt_body" label="早期备用路径 · 历史正文体积比" unit="×" digits="2" better="higher" />
+<signal name="late_body" label="近期原路径 · 历史正文体积比" unit="×" digits="2" better="higher" />
+<signal name="late_alt_body" label="近期备用路径 · 历史正文体积比" unit="×" digits="2" better="higher" />
+<signal name="linear_http" label="线性 · 单页 HTTP 耗时" unit="×" digits="2" better="higher" />
+<signal name="early_http" label="早期原路径 · 单页 HTTP 耗时" unit="×" digits="2" better="higher" />
+<signal name="early_alt_http" label="早期备用路径 · 单页 HTTP 耗时" unit="×" digits="2" better="higher" />
+<signal name="late_http" label="近期原路径 · 单页 HTTP 耗时" unit="×" digits="2" better="higher" />
+<signal name="late_alt_http" label="近期备用路径 · 单页 HTTP 耗时" unit="×" digits="2" better="higher" />
+<view headline="early_cold">
+  <stats title="冷缓存首屏，P2 中位数除以组合候选中位数" of="linear_cold early_cold early_alt_cold late_cold late_alt_cold" />
+  <stats title="同页刷新首屏，P2 中位数除以组合候选中位数" of="linear_warm early_warm early_alt_warm late_warm late_alt_warm" />
+  <stats title="切换到另一分支，P2 中位数除以组合候选中位数" of="early_switch early_alt_switch late_switch late_alt_switch" />
+  <stats title="冷缓存历史传输完成，P2 中位数除以组合候选中位数" of="linear_cold_finish early_cold_finish early_alt_cold_finish late_cold_finish late_alt_cold_finish" />
+  <stats title="刷新历史传输完成，P2 中位数除以组合候选中位数" of="linear_warm_finish early_warm_finish early_alt_warm_finish late_warm_finish late_alt_warm_finish" />
+  <stats title="历史正文体积比，P2 中位数除以组合候选中位数" of="linear_body early_body early_alt_body late_body late_alt_body" />
+  <stats title="单页 HTTP 耗时，P2 中位数除以组合候选中位数" of="linear_http early_http early_alt_http late_http late_alt_http" />
+</view>
