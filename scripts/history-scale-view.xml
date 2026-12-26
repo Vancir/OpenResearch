@@ -1,0 +1,7 @@
+<signal name="tiny_tail_ms" label="130 条" unit="ms" digits="2" better="lower" />
+<signal name="normal_tail_ms" label="1,024 条" unit="ms" digits="2" better="lower" />
+<signal name="large_tail_ms" label="1,024 条，旧输出每条 15 KB" unit="ms" digits="2" better="lower" />
+<signal name="long_tail_ms" label="4,096 条" unit="ms" digits="2" better="lower" />
+<view headline="long_tail_ms">
+  <stats title="读取最新 64 条消息的 HTTP 耗时中位数" of="long_tail_ms tiny_tail_ms normal_tail_ms large_tail_ms" />
+</view>
