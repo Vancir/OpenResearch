@@ -1,0 +1,14 @@
+<signal name="linear_cold" label="线性 · 浏览器冷缓存" unit="ms" digits="2" better="lower" />
+<signal name="early_cold" label="早期分叉 · 浏览器冷缓存" unit="ms" digits="2" better="lower" />
+<signal name="late_cold" label="末尾分叉 · 浏览器冷缓存" unit="ms" digits="2" better="lower" />
+<signal name="linear_warm" label="线性 · 同页刷新" unit="ms" digits="2" better="lower" />
+<signal name="early_warm" label="早期分叉 · 同页刷新" unit="ms" digits="2" better="lower" />
+<signal name="late_warm" label="末尾分叉 · 同页刷新" unit="ms" digits="2" better="lower" />
+<signal name="linear_http" label="线性 · 历史接口" unit="ms" digits="2" better="lower" />
+<signal name="early_http" label="早期分叉 · 历史接口" unit="ms" digits="2" better="lower" />
+<signal name="late_http" label="末尾分叉 · 历史接口" unit="ms" digits="2" better="lower" />
+<view headline="early_cold">
+  <stats title="浏览器冷缓存耗时中位数" of="linear_cold early_cold late_cold" />
+  <stats title="同页刷新耗时中位数" of="linear_warm early_warm late_warm" />
+  <stats title="历史接口耗时中位数" of="linear_http early_http late_http" />
+</view>

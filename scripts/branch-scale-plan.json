@@ -1,0 +1,1 @@
+{"plan":[{"phase":"seed","of":3072,"unit":"messages"},{"phase":"http","of":36,"unit":"requests"},{"phase":"browser","of":18,"unit":"pairs"}]}
