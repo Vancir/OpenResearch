@@ -357,12 +357,25 @@ pub fn active_path<'a>(
     messages: &'a [StoredChatMessage],
     leaf: Option<&str>,
 ) -> Vec<&'a StoredChatMessage> {
-    let Some(mut current) = leaf.and_then(|id| messages.iter().find(|m| m.id == id)) else {
+    let mut earlier = messages.iter().rev();
+    let Some(mut current) = leaf.and_then(|id| earlier.find(|m| m.id == id)) else {
         return messages.iter().collect();
     };
     let mut path = vec![current];
+    let mut index = None;
     while let Some(parent) = current.parent_id.as_deref() {
-        let Some(found) = messages.iter().find(|m| m.id == parent) else {
+        let found = earlier.find(|m| m.id == parent).or_else(|| {
+            let by_id = index.get_or_insert_with(|| {
+                let mut rows: std::collections::HashMap<_, _> =
+                    messages.iter().map(|m| (m.id.as_str(), m)).collect();
+                for row in &path {
+                    rows.remove(row.id.as_str());
+                }
+                rows
+            });
+            by_id.remove(parent)
+        });
+        let Some(found) = found else {
             break;
         };
         current = found;
