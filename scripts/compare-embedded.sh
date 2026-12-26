@@ -2,8 +2,22 @@ set -eu
 out="$1"
 here=$(CDPATH= cd "$(dirname "$0")" && pwd)
 cd "$out/embedded"
-test -f partition/orx
 test -f anchor-default/orx
+if ! test -f partition/dist/index.html; then
+  echo "Waiting for the existing partition build to finish"
+  node --input-type=module - <<'NODE'
+import {watch, existsSync} from 'node:fs'
+import {setTimeout} from 'node:timers'
+const check=()=>{
+ if(existsSync('partition/orx') && existsSync('partition/dist/index.html'))process.exit(0)
+}
+setTimeout(()=>{throw Error('Partition build still unavailable')},300000)
+watch('.',check)
+watch('ui',check)
+check()
+NODE
+fi
+test -f partition/orx
 lazy="$out/locale-only/ui/dist"
 grep -q 'modulepreload.*AppRoot' "$lazy/index.html"
 if ! test -f locale-only/orx; then
