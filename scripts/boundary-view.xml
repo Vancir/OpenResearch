@@ -1,0 +1,20 @@
+<signal name="p2_4" label="P2 4 条" unit="ms" digits="1" better="lower" />
+<signal name="both_4" label="合并版 4 条" unit="ms" digits="1" better="lower" />
+<signal name="p2_63" label="P2 63 条" unit="ms" digits="1" better="lower" />
+<signal name="both_63" label="合并版 63 条" unit="ms" digits="1" better="lower" />
+<signal name="p2_64" label="P2 64 条" unit="ms" digits="1" better="lower" />
+<signal name="both_64" label="合并版 64 条" unit="ms" digits="1" better="lower" />
+<signal name="p2_65" label="P2 65 条" unit="ms" digits="1" better="lower" />
+<signal name="both_65" label="合并版 65 条" unit="ms" digits="1" better="lower" />
+<signal name="p2_128" label="P2 128 条" unit="ms" digits="1" better="lower" />
+<signal name="both_128" label="合并版 128 条" unit="ms" digits="1" better="lower" />
+<signal name="p2_129" label="P2 129 条" unit="ms" digits="1" better="lower" />
+<signal name="both_129" label="合并版 129 条" unit="ms" digits="1" better="lower" />
+<view headline="both_65">
+  <stats title="4 条活动路径的三次切换合计" of="p2_4 both_4" />
+  <stats title="63 条活动路径的三次切换合计" of="p2_63 both_63" />
+  <stats title="64 条活动路径的三次切换合计" of="p2_64 both_64" />
+  <stats title="65 条活动路径的三次切换合计" of="p2_65 both_65" />
+  <stats title="128 条活动路径的三次切换合计" of="p2_128 both_128" />
+  <stats title="129 条活动路径的三次切换合计" of="p2_129 both_129" />
+</view>
