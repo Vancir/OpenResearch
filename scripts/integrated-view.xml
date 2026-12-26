@@ -1,0 +1,22 @@
+<signal name="rows4_listTime" label="悬停至首行出现" better="higher" unit="×" digits="2" />
+<signal name="rows4_detail" label="末行激活至详情" better="higher" unit="×" digits="2" />
+<signal name="rows512_listTime" label="悬停至首行出现" better="higher" unit="×" digits="2" />
+<signal name="rows512_detail" label="末行激活至详情" better="higher" unit="×" digits="2" />
+<signal name="rows512_cold" label="首次打开" better="higher" digits="2" unit="×" />
+<signal name="rows512_warm" label="刷新" better="higher" digits="2" unit="×" />
+<signal name="rows512_first" label="首行" better="higher" digits="2" unit="×" />
+<signal name="rows512_middle" label="中间行" better="higher" digits="2" unit="×" />
+<signal name="rows512_last" label="末行" better="higher" digits="2" unit="×" />
+<signal name="rows512_end" label="End 键" better="higher" digits="2" unit="×" />
+<signal name="rows512_search" label="名称查找" better="higher" digits="2" unit="×" />
+<signal name="rows4_cold" label="首次打开" better="higher" digits="2" unit="×" />
+<signal name="rows4_warm" label="刷新" better="higher" digits="2" unit="×" />
+<signal name="rows4_first" label="首行" better="higher" digits="2" unit="×" />
+<signal name="rows4_middle" label="中间行" better="higher" digits="2" unit="×" />
+<signal name="rows4_last" label="末行" better="higher" digits="2" unit="×" />
+<signal name="rows4_end" label="End 键" better="higher" digits="2" unit="×" />
+<signal name="rows4_search" label="名称查找" better="higher" digits="2" unit="×" />
+<view headline="rows512_detail rows4_detail">
+  <stats title="512 个子代理，P2 与组合版耗时中位数之比" of="rows512_listTime rows512_detail rows512_cold rows512_warm rows512_first rows512_middle rows512_last rows512_end rows512_search" />
+  <stats title="4 个子代理，P2 与组合版耗时中位数之比" of="rows4_listTime rows4_detail rows4_cold rows4_warm rows4_first rows4_middle rows4_last rows4_end rows4_search" />
+</view>

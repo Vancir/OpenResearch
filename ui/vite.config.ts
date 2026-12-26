@@ -189,7 +189,7 @@ export default defineConfig({
       transformIndexHtml(_html, ctx) {
         const app = Object.values(ctx.bundle ?? {}).find((chunk) => chunk.type === "chunk" && chunk.name === "AppRoot");
         if (!app) throw new Error("AppRoot chunk missing");
-        return [{ tag: "link", attrs: { rel: "modulepreload", crossorigin: "", href: "/" + app.fileName } }];
+        return [{ tag: "link", attrs: { rel: "modulepreload", crossorigin: "", href: `/${app.fileName}` } }];
       },
       transform(code, id) {
         if (!id.endsWith("/src/paraglide/messages/_index.js")) return;
