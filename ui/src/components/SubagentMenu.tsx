@@ -4,7 +4,7 @@ import { Menu } from "@base-ui/react/menu";
 import { ChevronRight, Users } from "lucide-react";
 
 import type { ChatMessage, ChatPart, ChatSession } from "../api";
-import { agentTranscript, ownTranscript } from "../chatRendering";
+import { agentStatuses, agentThreadIds, ownTranscript } from "../chatRendering";
 import { delegateModelLabel, delegateStatus, mainChatId, type DelegateStatus } from "../delegates";
 import { autoDir, fmtNumber } from "../i18n";
 import { m } from "../paraglide/messages.js";
@@ -27,18 +27,21 @@ function nativeSubagents(messages: ChatMessage[]): NativeSubagent[] {
   const found: NativeSubagent[] = [];
   const visit = (part: ChatPart, message: ChatMessage) => {
     if (isSpawnPart(part)) {
-      const { agentThreadIds, tool } = part.state?.input ?? {};
-      const ids = Array.isArray(agentThreadIds) ? agentThreadIds.filter((id: unknown): id is string => typeof id === "string") : [];
+      const tool = part.state?.input?.tool;
+      const ids = agentThreadIds(part);
       const known = ids.length ? ids.every((id) => threads.has(id)) : typeof tool === "string" && tool !== "spawnAgent";
       for (const id of ids) threads.add(id);
       if (!known) {
-        const agent = agentTranscript(messages, part.id) ?? part;
-        found.push({ messageId: message.id, partId: part.id, label: spawnRowTitle(part), state: agent.state?.status, startedAt: message.createdAt, transcript: ownTranscript(part) });
+        found.push({ messageId: message.id, partId: part.id, label: spawnRowTitle(part), state: part.state?.status, startedAt: message.createdAt, transcript: ownTranscript(part) });
       }
     }
     for (const child of part.children ?? []) visit(child, message);
   };
   for (const message of messages) for (const part of message.parts) visit(part, message);
+  if (found.length) {
+    const status = agentStatuses(messages, new Set(found.map((row) => row.partId)));
+    for (const row of found) row.state = status(row.partId);
+  }
   return found;
 }
 

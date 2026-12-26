@@ -11,6 +11,53 @@ export function parentUpdateText(part: ChatPart): string | null {
   return isParentUpdate(part) && typeof message === "string" && message.trim() ? message : null;
 }
 
+export function agentThreadIds(part: ChatPart): string[] {
+  const ids = part.state?.input?.agentThreadIds;
+  return Array.isArray(ids) ? ids.filter((id: unknown): id is string => typeof id === "string") : [];
+}
+
+export function agentStatuses(messages: ChatMessage[], selected: Set<string>) {
+  const first = new Map<string, ChatPart>();
+  const threads = new Map<string, { order: number; latest: ChatPart; running: boolean }>();
+  let order = 0;
+  function record(id: string, part: ChatPart) {
+    const running = part.state?.status === "running" || threads.get(id)?.running === true;
+    threads.set(id, { order, latest: part, running });
+  }
+  function visit(parts: ChatPart[]) {
+    for (const part of parts) {
+      order++;
+      if (selected.has(part.id) && !first.has(part.id)) first.set(part.id, part);
+      if (part.state?.input?.agentThreadIds) {
+        for (const id of agentThreadIds(part)) record(id, part);
+      }
+      if (!part.children?.length) continue;
+      for (const { id } of part.children) {
+        for (let i = id.indexOf(":"); i >= 0; i = id.indexOf(":", i + 1)) record(id.slice(0, i), part);
+      }
+      visit(part.children);
+    }
+  }
+  for (const message of messages) visit(message.parts);
+  return (partId: string) => {
+    const part = first.get(partId);
+    if (!part || isParentUpdate(part)) return part?.state?.status;
+    let latest = part;
+    let last = 0;
+    let running = false;
+    for (const id of agentThreadIds(part)) {
+      const thread = threads.get(id);
+      if (!thread) continue;
+      running ||= thread.running;
+      if (thread.order > last) {
+        latest = thread.latest;
+        last = thread.order;
+      }
+    }
+    return latest.state && running ? "running" : latest.state?.status;
+  };
+}
+
 export function agentTranscript(messages: ChatMessage[], eventId: string): ChatPart | null {
   const events: ChatPart[] = [];
   function collect(parts: ChatPart[]) {
@@ -23,15 +70,11 @@ export function agentTranscript(messages: ChatMessage[], eventId: string): ChatP
   const selected = events.find((part) => part.id === eventId);
   if (!selected) return null;
   if (isParentUpdate(selected)) return selected;
-  const threadIds = (part: ChatPart): string[] => {
-    const ids = part.state?.input?.agentThreadIds;
-    return Array.isArray(ids) ? ids.filter((id: unknown): id is string => typeof id === "string") : [];
-  };
-  const targets = threadIds(selected);
+  const targets = agentThreadIds(selected);
   if (targets.length === 0) return selected;
   const belongsToAgent = (part: ChatPart) => targets.some((id) => part.id.startsWith(`${id}:`));
   const related = events.filter((part) => part === selected
-    || threadIds(part).some((id) => targets.includes(id))
+    || agentThreadIds(part).some((id) => targets.includes(id))
     || part.children?.some(belongsToAgent));
   const children = new Map<string, ChatPart>();
   for (const event of related) {
