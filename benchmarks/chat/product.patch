@@ -1,0 +1,155 @@
+diff --git a/crates/chats/src/forks.rs b/crates/chats/src/forks.rs
+index 3f9d11d4..f58068e1 100644
+--- a/crates/chats/src/forks.rs
++++ b/crates/chats/src/forks.rs
+@@ -360 +360,2 @@ pub fn active_path<'a>(
+-    let Some(mut current) = leaf.and_then(|id| messages.iter().find(|m| m.id == id)) else {
++    let mut earlier = messages.iter().rev();
++    let Some(mut current) = leaf.and_then(|id| earlier.find(|m| m.id == id)) else {
+@@ -363,0 +365 @@ pub fn active_path<'a>(
++    let mut index = None;
+@@ -365 +367,12 @@ pub fn active_path<'a>(
+-        let Some(found) = messages.iter().find(|m| m.id == parent) else {
++        let found = earlier.find(|m| m.id == parent).or_else(|| {
++            let by_id = index.get_or_insert_with(|| {
++                let mut rows: std::collections::HashMap<_, _> =
++                    messages.iter().map(|m| (m.id.as_str(), m)).collect();
++                for row in &path {
++                    rows.remove(row.id.as_str());
++                }
++                rows
++            });
++            by_id.remove(parent)
++        });
++        let Some(found) = found else {
+diff --git a/crates/turns/src/db/history.rs b/crates/turns/src/db/history.rs
+index 4c730750..385fd6b8 100644
+--- a/crates/turns/src/db/history.rs
++++ b/crates/turns/src/db/history.rs
+@@ -82,0 +83 @@ pub fn message_window(
++        let window = &path[start..end];
+@@ -85,2 +86,17 @@ pub fn message_window(
+-        let compact = compact && from.is_none() && before.is_none() && path.len() <= PAGE;
+-        if start > 0 || compact {
++        let selected = if compact
++            && (window.len() < end - start || before.is_some() && path.len() < rows.len())
++        {
++            let versions: std::collections::HashSet<_> =
++                window.iter().map(|&i| (&rows[i].1, &rows[i].2)).collect();
++            let indices: Vec<_> = rows
++                .iter()
++                .enumerate()
++                .filter_map(|(i, (_, parent, role))| {
++                    versions.contains(&(parent, role)).then_some(i)
++                })
++                .collect();
++            (!indices.iter().copied().eq(start..end)).then_some(indices)
++        } else {
++            None
++        };
++        if start > 0 || selected.is_some() {
+@@ -95 +111,4 @@ pub fn message_window(
+-                }) && (compact || rows[..start].iter().any(|row| row.0 == *id))
++                }) && selected.as_ref().map_or_else(
++                    || rows[..start].iter().any(|row| row.0 == *id),
++                    |indices| !indices.iter().any(|&i| rows[i].0 == *id),
++                )
+@@ -100,13 +119,9 @@ pub fn message_window(
+-        if compact {
+-            let active: std::collections::HashSet<_> =
+-                path.iter().map(|&i| rows[i].0.as_str()).collect();
+-            let selected: Vec<_> = rows
+-                .iter()
+-                .filter_map(|(id, parent, role)| {
+-                    let sibling =
+-                        role == "user" && parent.as_deref().is_none_or(|p| active.contains(p));
+-                    (active.contains(id.as_str()) || sibling).then_some(id)
+-                })
+-                .collect();
+-            if selected.len() >= rows.len() || selected.len() > PAGE * 2 {
+-                return full(conn);
++        let messages = if let Some(indices) = &selected {
++            let mut messages = Vec::with_capacity(indices.len());
++            for chunk in indices.chunks(PAGE * 2) {
++                messages.extend(
++                    ordered
++                        .filter(m::id.eq_any(chunk.iter().map(|&i| &rows[i].0)))
++                        .select(super::StoredChatMessage::as_select())
++                        .load::<super::StoredChatMessage>(conn)?,
++                );
+@@ -114,16 +129,8 @@ pub fn message_window(
+-            return Ok(MessageWindow {
+-                messages: ordered
+-                    .filter(m::id.eq_any(selected))
+-                    .select(super::StoredChatMessage::as_select())
+-                    .load(conn)?,
+-                active_leaf_id: leaf,
+-                has_earlier: false,
+-                branch_only: true,
+-                page_before: None,
+-            });
+-        }
+-        let messages = ordered
+-            .offset(start as i64)
+-            .limit((end - start) as i64)
+-            .select(super::StoredChatMessage::as_select())
+-            .load(conn)?;
++            messages
++        } else {
++            ordered
++                .offset(start as i64)
++                .limit((end - start) as i64)
++                .select(super::StoredChatMessage::as_select())
++                .load(conn)?
++        };
+@@ -134 +141 @@ pub fn message_window(
+-            branch_only: false,
++            branch_only: selected.is_some(),
+diff --git a/e2e/tests/chat-history.spec.ts b/e2e/tests/chat-history.spec.ts
+index 8e245d37..efa077df 100644
+--- a/e2e/tests/chat-history.spec.ts
++++ b/e2e/tests/chat-history.spec.ts
+@@ -166,0 +167,20 @@ test('a branch from older messages restores its ancestors in a window showing on
++
++  for (let i = 0; i < 61; i++) await orx.api(`${chat}/shell`, { command: `echo revised-${i}` })
++  const boundary = await orx.api<History>(`${chat}/history?compact=true`)
++  expect(boundary.branchOnly).toBe(true)
++  expect(boundary.hasEarlier).toBeFalsy()
++  expect(boundary.messages).toHaveLength(66)
++  expect(boundary.messages.slice(0, 5)).toEqual(short.messages)
++  for (let i = 61; i < 64; i++) await orx.api(`${chat}/shell`, { command: `echo revised-${i}` })
++  await page.reload()
++  await expect(feed.getByText('revised-63', { exact: true })).toBeVisible()
++  await expect(older).toBeEnabled()
++  const earlier = page.waitForResponse((response) => new URL(response.url()).searchParams.has('before'))
++  await page.locator('.chat-thread').evaluate((el) => { el.scrollTop = 0 })
++  expect((await (await earlier).json()).messages).toEqual(short.messages)
++  await expect(older).toHaveCount(0)
++  await page.locator('.chat-thread').evaluate((el) => { el.scrollTop = 0 })
++  await expect(feed.getByText('Alternative started.')).toBeVisible()
++  await feed.getByRole('button', { name: 'Previous version' }).click()
++  await expect(feed.getByText('original-64', { exact: true })).toBeVisible()
++  expect(fullReads).toEqual([])
+diff --git a/ui/src/queries/chat.ts b/ui/src/queries/chat.ts
+index c95c677b..c23e52eb 100644
+--- a/ui/src/queries/chat.ts
++++ b/ui/src/queries/chat.ts
+@@ -93 +93 @@ export function createChatQueries(
+-            const page = await api.getChatMessages(sessionId, signal, earlier);
++            const page = await api.getChatMessages(sessionId, signal, { ...earlier, compact: true });
+@@ -97 +97,6 @@ export function createChatQueries(
+-            return { ...latest, hasEarlier: page.hasEarlier, messages: [...page.messages.filter((row) => !known.has(row.id)), ...latest.messages] };
++            return {
++              ...latest,
++              hasEarlier: page.hasEarlier,
++              branchOnly: latest.branchOnly || page.branchOnly,
++              messages: [...page.messages.filter((row) => !known.has(row.id)), ...latest.messages],
++            };
+@@ -102 +107 @@ export function createChatQueries(
+-          if (request === "branch" || !before || before.branchOnly) {
++          if (request === "branch" || !before || before.needsBranch) {
+@@ -104,0 +110,4 @@ export function createChatQueries(
++          if (before.branchOnly) {
++            const first = activePath(before.messages, before.activeLeafId).at(0);
++            return api.getChatMessages(sessionId, signal, { from: first?.id, compact: true });
++          }
