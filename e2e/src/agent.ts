@@ -3,7 +3,9 @@ import type { AddressInfo } from 'node:net'
 
 export type Delegate = { task: string; model?: string; title?: string; review?: boolean; notify?: boolean; worktree?: 'own' }
 
-export type Step = { say: string } | { think: string } | { plan: string } | { hold: string; onCancel?: 'exit'; tool?: true } | { run: string } | { shell: string } | { delegate: Delegate | Delegate[] } | { exit: number }
+export type StreamPiece = string | { hold: string }
+
+export type Step = { say: string } | { stream: StreamPiece[] } | { think: string } | { plan: string } | { hold: string; onCancel?: 'exit'; tool?: true } | { run: string } | { shell: string } | { delegate: Delegate | Delegate[] } | { exit: number }
   | { permission: string; kind?: string; grant?: 'allow_once' | 'allow_always' | 'none' }
   | { permissionAfterReply: string }
   | { question: string; options: string[] }

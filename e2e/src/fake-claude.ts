@@ -3,7 +3,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import { homedir } from 'node:os'
 import path from 'node:path'
 import { createInterface } from 'node:readline'
-import type { Delegate, SteerFault, Step } from './agent.ts'
+import type { Delegate, SteerFault, Step, StreamPiece } from './agent.ts'
 
 type Event = Record<string, unknown>
 type Rpc = { id?: number; method?: string; params?: any; result?: any; error?: any }
@@ -58,12 +58,20 @@ function assistant(content: object[]) {
   emit({ type: 'assistant', uuid: crypto.randomUUID(), session_id: sessionId, message: { id: `msg_${nextId++}`, type: 'message', role: 'assistant', model, content, usage } })
 }
 
-function stream(kind: 'text' | 'thinking', text: string) {
+async function stream(kind: 'text' | 'thinking', ...pieces: StreamPiece[]) {
   const id = `msg_${nextId++}`
   const event = (inner: object) => emit({ type: 'stream_event', uuid: crypto.randomUUID(), session_id: sessionId, event: inner })
   event({ type: 'message_start', message: { id, type: 'message', role: 'assistant', model, content: [], usage } })
   event({ type: 'content_block_start', index: 0, content_block: kind === 'text' ? { type: 'text', text: '' } : { type: 'thinking', thinking: '' } })
-  event({ type: 'content_block_delta', index: 0, delta: kind === 'text' ? { type: 'text_delta', text } : { type: 'thinking_delta', thinking: text } })
+  let text = ''
+  for (const piece of pieces) {
+    if (typeof piece !== 'string') {
+      await fetch(`${control}/hold/${encodeURIComponent(piece.hold)}`, { method: 'POST' })
+      continue
+    }
+    text += piece
+    event({ type: 'content_block_delta', index: 0, delta: kind === 'text' ? { type: 'text_delta', text: piece } : { type: 'thinking_delta', thinking: piece } })
+  }
   event({ type: 'content_block_stop', index: 0 })
   event({ type: 'message_delta', delta: { stop_reason: kind === 'text' ? 'end_turn' : null }, usage })
   emit({
@@ -72,6 +80,7 @@ function stream(kind: 'text' | 'thinking', text: string) {
     session_id: sessionId,
     message: { id, type: 'message', role: 'assistant', model, content: [kind === 'text' ? { type: 'text', text } : { type: 'thinking', thinking: text }], usage },
   })
+  return text
 }
 
 function toolResult(toolUseId: string, content: string, isError: boolean) {
@@ -167,7 +176,7 @@ async function background(name: string) {
   system({ subtype: 'task_notification', task_id: task.task_id, status: 'completed' })
   system({ subtype: 'background_tasks_changed', tasks: [] })
   init()
-  stream('text', `Finished: ${name}.`)
+  await stream('text', `Finished: ${name}.`)
   result(`Finished: ${name}.`)
 }
 
@@ -219,10 +228,9 @@ async function turn(uuid: string, text: string) {
       return
     }
     if ('background' in step) void background(step.background)
-    else if ('say' in step) {
-      stream('text', step.say)
-      last = step.say
-    } else if ('think' in step) stream('thinking', step.think)
+    else if ('say' in step) last = await stream('text', step.say)
+    else if ('stream' in step) last = await stream('text', ...step.stream)
+    else if ('think' in step) await stream('thinking', step.think)
     else if ('run' in step) await bash(step.run)
     else if ('permission' in step) await permission('Bash', { command: step.permission })
     else if ('delegate' in step) for (const request of [step.delegate].flat()) await delegate(request)
@@ -243,7 +251,7 @@ async function steer(uuid: string, text: string) {
   if (fault.hold) await fetch(`${control}/hold/${encodeURIComponent(fault.hold)}`, { method: 'POST' })
   if (!busy) return turn(uuid, text)
   emit({ type: 'command_lifecycle', state: 'started', command_uuid: uuid })
-  if (!fault.quiet) stream('text', `Steer received: ${text.split('\n').at(-1)}`)
+  if (!fault.quiet) await stream('text', `Steer received: ${text.split('\n').at(-1)}`)
 }
 
 const models = {

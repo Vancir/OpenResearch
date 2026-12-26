@@ -21,13 +21,14 @@ const REPLACED_TICKS: u32 = 4;
 pub async fn relay(
     session: Arc<RemoteSession>,
     id: u64,
+    deltas: bool,
     frames: mpsc::Sender<ServerFrame>,
 ) -> std::result::Result<(), SendError<ServerFrame>> {
     let host = &session.target.dest;
     let mut changes = session.upstream.subscribe();
     let mut lost: Option<String> = None;
     loop {
-        let cause = match open(&session, &mut changes).await {
+        let cause = match open(&session, &mut changes, deltas).await {
             Ok((upstream, response)) => {
                 lost = None;
                 frames.send(ServerFrame::Ready { id }).await?;
@@ -53,10 +54,14 @@ pub async fn relay(
 async fn open(
     session: &RemoteSession,
     changes: &mut watch::Receiver<Upstream>,
+    deltas: bool,
 ) -> Result<(Upstream, reqwest::Response)> {
     let upstream = changes.borrow_and_update().clone();
     let route = upstream.route.as_ref().context("it is not connected")?;
-    let request = session.events_request(route);
+    let mut request = session.events_request(route);
+    if deltas {
+        request = request.header("x-orx-chat-deltas", "1");
+    }
     let mut connected = session.upstream.subscribe();
     let response = unless_silent(session, &upstream, Some(SILENT_TICKS), async {
         let response = request.send().await;

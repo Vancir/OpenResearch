@@ -1,29 +1,52 @@
 use super::*;
+mod deltas;
+pub(super) use deltas::ChatDelta;
 use serde_json::value::RawValue;
 use system::clock::paced;
 
 pub(super) const KEEP_ALIVE: Duration = Duration::from_secs(15);
 
-pub(super) async fn events(State(state): State<Server>) -> Response {
+pub(super) async fn events(State(state): State<Server>, headers: HeaderMap) -> Response {
     let Ok(client) = state.runs.event_client() else {
         return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    let stream =
-        futures::stream::unfold((subscribe(&state), client), |(mut rx, client)| async move {
-            loop {
-                let event = rx.recv().await?;
-                if let Some(TaggedEvent { event, data }) = tagged(&event) {
-                    let event = Event::default().event(event).data(data.get());
-                    return Some((Ok::<_, Infallible>(event), (rx, client)));
-                }
-            }
-        });
+    let deltas = headers
+        .get("x-orx-chat-deltas")
+        .is_some_and(|value| value == "1");
+    let stream = futures::stream::unfold(
+        (subscribe(&state, deltas), client),
+        |(mut rx, client)| async move {
+            let TaggedEvent { event, data } = rx.recv().await?;
+            let event = Event::default().event(event).data(data.get());
+            Some((Ok::<_, Infallible>(event), (rx, client)))
+        },
+    );
     Sse::new(stream)
         .keep_alive(KeepAlive::new().interval(paced(KEEP_ALIVE)))
         .into_response()
 }
 
-pub(super) fn subscribe(state: &Server) -> mpsc::Receiver<Arc<UiEvent>> {
+pub(super) struct Subscription {
+    rx: mpsc::Receiver<Arc<UiEvent>>,
+    encoder: Option<deltas::Encoder>,
+}
+
+impl Subscription {
+    pub(super) async fn recv(&mut self) -> Option<TaggedEvent> {
+        loop {
+            let event = self.rx.recv().await?;
+            let frame = match &mut self.encoder {
+                Some(encoder) => encoder.encode(event),
+                None => tagged(&event),
+            };
+            if frame.is_some() {
+                return frame;
+            }
+        }
+    }
+}
+
+pub(super) fn subscribe(state: &Server, deltas: bool) -> Subscription {
     let (tx, rx) = mpsc::channel(16);
     // Subscribed before the snapshot, so no run change between them is lost.
     let engine = state.runs.runs.clone();
@@ -31,7 +54,10 @@ pub(super) fn subscribe(state: &Server) -> mpsc::Receiver<Arc<UiEvent>> {
     let chat = state.events.subscribe();
     tokio::spawn(forward_chat_events(chat, tx.clone()));
     tokio::spawn(event_loop(tx, engine, runs));
-    rx
+    Subscription {
+        rx,
+        encoder: deltas.then(deltas::Encoder::default),
+    }
 }
 
 async fn forward_chat_events(

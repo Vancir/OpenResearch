@@ -1817,8 +1817,8 @@ export function ChatPanel({
     lastTranscriptSize.current = size;
     if (!programmatic && !resized) stickToBottom.current = distance <= 1 || (nearBottom && !movedUp);
     setTranscriptAtBottom(atBottom);
-    if (movedUp && !programmatic && !resized && el.scrollTop < 240) loadEarlier();
-  }, [bottomThreshold, loadEarlier]);
+    if (movedUp && !programmatic && !resized && el.scrollTop < 240 && !historyQuery.isFetching) loadEarlier();
+  }, [bottomThreshold, historyQuery.isFetching, loadEarlier]);
   const pinTranscriptToBottom = useCallback(() => {
     stickToBottom.current = true;
     setTranscriptAtBottom(true);

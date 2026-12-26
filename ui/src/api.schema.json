@@ -6283,6 +6283,9 @@
   "events": {
     "$ref": "#/$defs/UiEvent"
   },
+  "chatDelta": {
+    "$ref": "#/$defs/ChatDelta"
+  },
   "clientFrames": {
     "$ref": "#/$defs/ClientFrame"
   },
@@ -7628,6 +7631,47 @@
         "unpriced"
       ]
     },
+    "ChatDelta": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "base": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "keep": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "append": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "message": {
+          "$ref": "#/$defs/WireMessage"
+        }
+      },
+      "required": [
+        "sessionId",
+        "revision",
+        "keep",
+        "message"
+      ]
+    },
     "ChatLitSources": {
       "type": "object",
       "properties": {
@@ -8300,6 +8344,10 @@
             },
             "machine": {
               "type": "string"
+            },
+            "deltas": {
+              "type": "boolean",
+              "default": false
             },
             "type": {
               "type": "string",

@@ -189,7 +189,7 @@ function removals(shipped) {
       problems.push(...compare(command[part] ?? true, next[part] ?? true, `${command.name} ${part}`, dir));
     }
   }
-  for (const [part, dir] of [["events", "out"], ["errors", "out"], ["serverFrames", "out"], ["clientFrames", "in"]]) {
+  for (const [part, dir] of [["events", "out"], ["chatDelta", "out"], ["errors", "out"], ["serverFrames", "out"], ["clientFrames", "in"]]) {
     if (shipped[part]) problems.push(...compare(shipped[part], schema[part] ?? true, part, dir));
   }
   return problems;

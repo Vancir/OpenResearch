@@ -44,17 +44,17 @@ pub(super) async fn events(State(state): State<Server>, ws: WebSocketUpgrade) ->
         ws,
         std::future::pending(),
         Some(workspaces),
-        move |id, machine, frames| {
+        move |id, machine, deltas, frames| {
             let state = state.clone();
             tokio::spawn(async move {
                 if machine == LOCAL {
-                    return local(state, id, frames).await;
+                    return local(state, id, deltas, frames).await;
                 }
                 match state.remote_sessions.session(&machine).await {
                     Ok(session) => tokio::select! {
                         biased;
                         () = session.closed() => frames.send(ServerFrame::Down { id }).await,
-                        relayed = relay(session.clone(), id, frames.clone()) => relayed,
+                        relayed = relay(session.clone(), id, deltas, frames.clone()) => relayed,
                     },
                     Err(error) => {
                         eprintln!("orx up: no events from machine {machine}: {error}");
@@ -78,11 +78,11 @@ pub(crate) fn gateway_events(
         ws,
         closed,
         None,
-        move |id, machine, frames| {
+        move |id, machine, deltas, frames| {
             let session = session.clone();
             tokio::spawn(async move {
                 if machine == LOCAL {
-                    relay(session, id, frames).await
+                    relay(session, id, deltas, frames).await
                 } else {
                     frames.send(ServerFrame::Down { id }).await
                 }
@@ -96,7 +96,7 @@ fn upgrade(
     ws: WebSocketUpgrade,
     closed: impl Future<Output = ()> + Send + 'static,
     workspaces: Option<Router>,
-    subscribe: impl Fn(u64, String, Frames) -> JoinHandle<Relayed> + Send + Sync + 'static,
+    subscribe: impl Fn(u64, String, bool, Frames) -> JoinHandle<Relayed> + Send + Sync + 'static,
 ) -> Response {
     let Ok(client) = client else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
@@ -116,7 +116,7 @@ fn upgrade(
 async fn serve(
     socket: WebSocket,
     workspaces: Option<Router>,
-    subscribe: impl Fn(u64, String, Frames) -> JoinHandle<Relayed>,
+    subscribe: impl Fn(u64, String, bool, Frames) -> JoinHandle<Relayed>,
 ) {
     let (mut sink, mut messages) = socket.split();
     let (frames, mut queue) = mpsc::channel::<ServerFrame>(64);
@@ -164,9 +164,13 @@ async fn serve(
                         return;
                     }
                 }
-                Ok(ClientFrame::Subscribe { id, machine }) => match tasks.entry(id) {
+                Ok(ClientFrame::Subscribe {
+                    id,
+                    machine,
+                    deltas,
+                }) => match tasks.entry(id) {
                     Entry::Vacant(entry) => {
-                        entry.insert(Task(subscribe(id, machine, frames.clone())));
+                        entry.insert(Task(subscribe(id, machine, deltas, frames.clone())));
                     }
                     Entry::Occupied(_) => {
                         eprintln!("orx up: ignored a second event subscription {id} on one socket")
@@ -276,13 +280,11 @@ async fn answer(
     frames.send(ServerFrame::Content { id, content }).await
 }
 
-async fn local(state: Server, id: u64, frames: Frames) -> Relayed {
-    let mut events = event_stream::subscribe(&state);
+async fn local(state: Server, id: u64, deltas: bool, frames: Frames) -> Relayed {
+    let mut events = event_stream::subscribe(&state, deltas);
     frames.send(ServerFrame::Ready { id }).await?;
-    while let Some(event) = events.recv().await {
-        if let Some(TaggedEvent { event, data }) = event_stream::tagged(&event) {
-            frames.send(ServerFrame::Event { id, event, data }).await?;
-        }
+    while let Some(TaggedEvent { event, data }) = events.recv().await {
+        frames.send(ServerFrame::Event { id, event, data }).await?;
     }
     Ok(())
 }

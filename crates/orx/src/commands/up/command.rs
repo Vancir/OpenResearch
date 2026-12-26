@@ -825,6 +825,7 @@ fn schema() -> serde_json::Value {
     let commands = describe(&mut generator);
     let errors = generator.subschema_for::<ErrorDetail>();
     let events = generator.subschema_for::<crate::ui_event::UiEvent>();
+    let chat_delta = generator.subschema_for::<super::event_stream::ChatDelta>();
     let client_frames = generator.subschema_for::<ClientFrame>();
     let server_frames = generator.subschema_for::<ServerFrame>();
     let mut definitions = generator.take_definitions(true);
@@ -835,6 +836,7 @@ fn schema() -> serde_json::Value {
         "commands": commands,
         "errors": errors,
         "events": events,
+        "chatDelta": chat_delta,
         "clientFrames": client_frames,
         "serverFrames": server_frames,
         "$defs": definitions,

@@ -1,4 +1,5 @@
-import type { ClientFrame, ServerFrame, UiEventMap } from "./api.gen";
+import { ChatDeltas } from "./chatDeltas";
+import type { ChatDelta, ClientFrame, ServerFrame, UiEventMap } from "./api.gen";
 
 const REOPEN_AFTER_MS = 3_000;
 const HELLO_WITHIN_MS = 10_000;
@@ -27,7 +28,7 @@ interface Answer {
 }
 
 const feeds = new Map<EventFeed, () => void>();
-const subscriptions = new Map<number, EventFeed>();
+const subscriptions = new Map<number, { feed: EventFeed; deltas: ChatDeltas }>();
 const answers = new Map<number, Answer>();
 let lastId = 0;
 let socket: WebSocket | null = null;
@@ -164,18 +165,37 @@ function connect() {
       return;
     }
 
-    const feed = subscriptions.get(frame.id);
-    if (!feed) return;
+    const subscription = subscriptions.get(frame.id);
+    if (!subscription) return;
+    const { feed, deltas } = subscription;
     switch (frame.type) {
       case "ready":
+        deltas.reset();
         feed.onOpen();
         break;
       case "down":
         feed.onError();
         break;
-      case "event":
+      case "event": {
+        if (frame.event === "chat.delta") {
+          const data = frame.data as ChatDelta;
+          const message = deltas.apply(data);
+          if (message === "gap") {
+            feeds.get(feed)?.();
+            subscribe(feed);
+          } else if (message !== "duplicate") {
+            feed.handlers["chat.message"]({ sessionId: data.sessionId, message });
+          }
+          break;
+        }
+        if (frame.event === "resync.required") deltas.reset();
+        if (frame.event === "chat.message") {
+          const data = frame.data as UiEventMap["chat.message"];
+          if (data.message.role === "assistant") deltas.forget(data.sessionId);
+        }
         deliver(feed, frame.event, frame.data);
         break;
+      }
     }
   };
 }
@@ -186,11 +206,11 @@ function send(frame: ClientFrame) {
 
 function subscribe(feed: EventFeed) {
   const id = ++lastId;
-  subscriptions.set(id, feed);
+  subscriptions.set(id, { feed, deltas: new ChatDeltas() });
   feeds.set(feed, () => {
     if (subscriptions.delete(id)) send({ type: "unsubscribe", id });
   });
-  send({ type: "subscribe", id, machine: feed.machine });
+  send({ type: "subscribe", id, machine: feed.machine, deltas: true });
 }
 
 function countFailure() {
