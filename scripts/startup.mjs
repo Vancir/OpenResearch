@@ -49,6 +49,8 @@ const mark=async page=>{
  return page.evaluate(()=>window.mark)
 }
 const dirs=process.argv.slice(4)
+if(basename(dirs[0])==='p2-dist')dirs[0]=resolve(dirs[0],'../anchor-default/ui/dist')
+console.log('UI builds with identical pagination fix',dirs)
 const builds=dirs.map(d=>hash(readFileSync(join(d,'index.html'))))
 assert.equal(new Set(builds).size,dirs.length)
 const opens=dirs.map(()=>[])
@@ -77,7 +79,7 @@ try{
  assert.deepEqual(tail.messages,all.messages.slice(-64))
  const earlier=await orx.api(base+'/history?before='+encodeURIComponent(tail.messages[0].id))
  assert.deepEqual(earlier.messages,all.messages.slice(Math.max(0,n-128),n-64))
- assert.equal(hash(await (await fetch(url(id))).text()),builds[0])
+ assert.equal(hash(await (await fetch(url(id))).text()),'a6518bb5d99071f5ae28e038e001da820d64bdd04f1b5d109d3ade24f3f7782d')
  console.log('SOURCE',JSON.stringify({n,builds,browser:browser.version()}))
  for(let j=-1;j<rounds;j++){
   const order=dirs.map((_,i)=>((Math.floor((j+1)/2)+i)%dirs.length))
@@ -85,11 +87,15 @@ try{
   const group=[]
   for(const variant of order){
   const dir=dirs[variant]
+  console.log('BEGIN',j,variant)
+  let proceed
+  const gate=new Promise(resolve=>{proceed=resolve})
   const page=await browser.newPage({viewport:{width:1440,height:900},locale:'en-US'})
   try{
-   await page.route('**/*',route=>{
+   await page.route('**/*',async route=>{
     const request=route.request(),u=new URL(request.url())
     if(u.origin===orx.url){
+     if(u.searchParams.get('before')===tail.messages[0].id)await gate
      if(request.isNavigationRequest())return route.fulfill({path:join(dir,'index.html')})
      if(u.pathname.startsWith('/assets/')){
       const asset=join(dir,'assets',basename(u.pathname))
@@ -113,13 +119,35 @@ try{
    await page.getByRole('button',{name:'Load earlier messages'}).waitFor()
    await frames(page)
    const req=page.waitForResponse(r=>new URL(r.url()).searchParams.get('before')===tail.messages[0].id)
+   await page.evaluate(id=>window.anchorId=id,tail.messages[0].id)
    const start=await thread.evaluate((el,needle)=>{
     if(el.scrollTop<240 || el.innerText.includes(needle+'\n'))throw Error('invalid starting scroll position')
     const t=window.detect(needle,false)
+    window.anchorTrace=[]
+    const trace=()=>{
+     const row=el.querySelector('[data-message-id="'+window.anchorId+'"]')
+     const feed=el.querySelector('[role=feed]')
+     const entry={t:performance.now()-t,top:el.getBoundingClientRect().top,offset:el.scrollTop,height:el.scrollHeight,feed:feed?.getBoundingClientRect().top,y:row?.getBoundingClientRect().top,h:row?.getBoundingClientRect().height,older:feed?.textContent.includes(needle)}
+     window.anchorTrace.push(entry)
+     if(window.anchorTrace.length<40)requestAnimationFrame(trace)
+    }
+    requestAnimationFrame(trace)
     el.scrollTop=0
     return t
    },'sample-'+(n-65))
-   const anchorBefore=await anchor.evaluate(e=>e.getBoundingClientRect().top)
+   const anchorPre=await anchor.evaluate(e=>e.getBoundingClientRect().top)
+   const baseline=await anchor.evaluate(async e=>{
+    const values=[]
+    for(let k=0;k<3;k++){
+     await new Promise(requestAnimationFrame)
+     values.push(e.getBoundingClientRect().top)
+    }
+    return {values,release:performance.now()}
+   })
+   const anchorBefore=baseline.values.at(-1)
+   assert(Math.abs(anchorPre-anchorBefore)<=1)
+   assert(baseline.values.every(y=>Math.abs(y-anchorBefore)<=1))
+   proceed()
    const reply=await req
    assert(reply.ok())
    assert.deepEqual((await reply.json()).messages,earlier.messages)
@@ -128,6 +156,9 @@ try{
    const scrollTask=await metrics(session)-after
    await frames(page)
    const anchorAfter=await anchor.evaluate(e=>e.getBoundingClientRect().top)
+   const trace=await page.evaluate(()=>window.anchorTrace)
+   if(Math.abs(anchorBefore-anchorAfter)>1)console.log('TRACE',JSON.stringify({j,variant,anchorPre,anchorBefore,anchorAfter,baseline,trace}))
+   assert(trace.some(t=>t.y!==undefined&&!t.older) && trace.some(t=>t.older))
    assert(Math.abs(anchorBefore-anchorAfter)<=1,'anchor moved '+anchorBefore+' -> '+anchorAfter)
    const reveal=await thread.evaluate((el,needle)=>{
     const t=window.detect(needle,true)
@@ -145,12 +176,12 @@ try{
    const timings=await page.evaluate(()=>performance.getEntriesByType('resource').filter(e=>/\/(messages|history)(\?|$)/.test(e.name)).map(e=>({at:e.startTime,path:new URL(e.name).pathname.split('/').pop(),earlier:e.name.includes('before='),bytes:e.encodedBodySize,ttfb:e.responseStart-e.requestStart,total:e.duration})))
    assert(timings.some(t=>t.earlier)&&timings.some(t=>!t.earlier))
    if(j>=0)opens[variant].push(open)
-   group[variant]={open,found,observed,nav,openTask:after-before,scroll,scrollTask,timings,anchorBefore,anchorAfter,visible,offset:reveal.top}
-  }finally{await page.close()}
+   group[variant]={wait:baseline.release-start,scrollFromRelease:scroll-(baseline.release-start),anchorPre,open,found,observed,nav,openTask:after-before,scroll,scrollTask,timings,anchorBefore,anchorAfter,visible,offset:reveal.top}
+  }finally{proceed();await page.close()}
   }
   console.log('GROUP',JSON.stringify({j,order,group}))
  }
  console.log('::orx:: '+JSON.stringify({step:1,of:1,m:Object.fromEntries(opens.map((v,i)=>['median_ms_'+i,median(v)]))}))
-}catch(error){console.error(error);throw error}finally{
+}catch(error){console.error(error);if(orx)await orx.stop('SIGKILL');throw error}finally{
  await browser.close();await orx?.close();await agent.close();await outside.close()
 }

@@ -29,15 +29,47 @@ test('long chat opens at the latest turn, loads older messages on scroll and exp
 
   const feed = page.getByRole('feed')
   const newer = feed.getByText('sample-65', { exact: true })
-  await page.reload()
-  await expect(newer).toBeVisible()
   const button = page.getByRole('button', { name: 'Load earlier messages' })
-  await expect(button).toBeAttached()
-  const earlierRead = page.waitForResponse((response) => new URL(response.url()).searchParams.get('before') === first)
   const thread = page.locator('.chat-thread')
-  await thread.evaluate((el) => { el.scrollTop = 0 })
-  await earlierRead
-  await expect(button).toHaveCount(0)
+  for (const [offset, sample] of [[230, 5], [800, 12], [0, 2]] as const) {
+    await page.reload()
+    await expect(newer).toBeVisible()
+    await expect(button).toBeAttached()
+    const release = Promise.withResolvers<void>()
+    await page.route('**/history?before=*', async (route) => {
+      await release.promise
+      await route.continue()
+    }, { times: 1 })
+    const started = page.waitForRequest((request) => new URL(request.url()).searchParams.get('before') === first)
+    const earlierRead = page.waitForResponse((response) => new URL(response.url()).searchParams.get('before') === first)
+    const anchor = feed.getByText(`sample-${sample}`, { exact: true })
+    const anchorTop = () => anchor.evaluate(async (el) => {
+      await new Promise(requestAnimationFrame)
+      await new Promise(requestAnimationFrame)
+      return el.getBoundingClientRect().top
+    })
+    let before: number
+    try {
+      await thread.evaluate((el, top) => { el.scrollTop = top }, Math.min(offset, 230))
+      await started
+      if (offset === 800) {
+        await thread.evaluate((el) => { el.scrollTop = 800 })
+        await expect(feed.getByText('sample-2', { exact: true })).toHaveCount(0)
+      }
+      await expect(anchor).toBeInViewport()
+      before = await anchorTop()
+    } finally {
+      release.resolve()
+    }
+    await earlierRead
+    await expect(button).toHaveCount(0)
+    expect(Math.abs(await anchorTop() - before)).toBeLessThanOrEqual(1)
+    if (offset === 800) {
+      await thread.evaluate((el) => { el.scrollTop -= 430 })
+      await expect(feed.getByText('sample-2', { exact: true })).toBeAttached()
+      expect(Math.abs(await anchorTop() - before - 430)).toBeLessThanOrEqual(1)
+    }
+  }
   await thread.evaluate((el) => { el.scrollTop = 0 })
   await expect(feed.getByText('The first score was 0.17.')).toBeVisible()
   await page.reload()
