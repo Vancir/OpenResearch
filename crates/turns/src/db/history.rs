@@ -220,6 +220,14 @@ pub fn has_chat_messages(store: &Store, session_id: &str) -> Result<bool> {
     .get_result(&mut *store.conn())?)
 }
 
+pub fn chat_message_in_session(store: &Store, session_id: &str, id: &str) -> Result<bool> {
+    use super::schema::chat_messages as m;
+    Ok(diesel::select(diesel::dsl::exists(
+        m::table.find(id).filter(m::session_id.eq(session_id)),
+    ))
+    .get_result(&mut *store.conn())?)
+}
+
 pub fn chat_message_ids_with_prefix(store: &Store, hex: &str) -> Result<Vec<String>> {
     use super::schema::chat_messages;
     if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {

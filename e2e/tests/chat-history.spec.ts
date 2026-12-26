@@ -3,6 +3,29 @@ import { expect, send, test } from '../src/test.ts'
 
 type History = { messages: { id: string; role: string; parentId: string | null }[]; activeLeafId: string; hasEarlier?: boolean; branchOnly?: boolean; pageBefore?: string }
 
+test('a side chat uses the parent history from when it was opened', async ({ page, project, agent, orx }) => {
+  await project.open(page)
+  agent.script('Choose a baseline.', [{ say: 'Use the amber model.' }])
+  await send(page, 'Choose a baseline.')
+  await expect(page.getByText('Use the amber model.')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Stop', exact: true })).toBeHidden()
+  const chat = `/api/chat/sessions/${/\/tasks\/([^/?#]+)/.exec(page.url())![1]!}`
+  const { session } = await orx.api<{ session: { id: string } }>(`${chat}/side`, {})
+  agent.script('Change the baseline.', [{ say: 'Use the cobalt model.' }])
+  await send(page, 'Change the baseline.')
+  await expect(page.getByText('Use the cobalt model.')).toBeVisible()
+  const side = `/api/chat/sessions/${session.id}`
+  agent.script('Which baseline did I choose?', [{ say: 'The original one.' }])
+  await orx.api(`${side}/message`, { text: 'Which baseline did I choose?' })
+  await expect.poll(() => orx.api(`${side}/messages`)).toMatchObject({
+    messages: [{ role: 'user' }, { role: 'assistant', parts: expect.arrayContaining([expect.objectContaining({ text: 'The original one.' })]) }],
+  })
+  const prompt = readFileSync(orx.agentLog, 'utf8').split('\n').find((line) =>
+    line.includes('session/prompt') && line.includes('<orx-side-chat-context>') && line.includes('Which baseline did I choose?'))
+  expect(prompt).toContain('Use the amber model.')
+  expect(prompt).not.toContain('Use the cobalt model.')
+})
+
 test('long chat opens at the latest turn, loads older messages on scroll and exports the entire conversation', async ({ page, project, agent, orx }) => {
   await project.open(page)
   agent.script('Describe the initial baseline.', [{ say: 'The first score was 0.17.' }])

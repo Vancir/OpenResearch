@@ -270,8 +270,7 @@ impl Chats {
         let parent = store
             .get_chat_session(&parent.id)?
             .ok_or_else(|| anyhow!("chat session is gone"))?;
-        let messages = turns::Turns::messages(&store, &parent.id)?;
-        let mut session = side_chat_session(&parent, &messages);
+        let mut session = side_chat_session(&store, &parent)?;
         if let Some(agent) = agent {
             session.harness = agent.harness;
             session.profile_id = agent.profile;
@@ -443,21 +442,18 @@ pub fn effective_bootstrap_context(
     ))
 }
 
-pub fn side_chat_session(
-    parent: &StoredChatSession,
-    messages: &[StoredChatMessage],
-) -> StoredChatSession {
-    let leaf = parent
-        .active_leaf_id
-        .as_ref()
-        .filter(|id| messages.iter().any(|m| &m.id == *id));
-    let bootstrap_context = if leaf.is_none() && !messages.is_empty() {
-        side_chat_context(&parent.id, messages.iter())
-    } else {
-        None
+fn side_chat_session(store: &Store, parent: &StoredChatSession) -> Result<StoredChatSession> {
+    let (leaf, bootstrap_context) = match &parent.active_leaf_id {
+        Some(id) if turns::db::chat_message_in_session(store, &parent.id, id)? => {
+            (Some(id.clone()), None)
+        }
+        _ => {
+            let messages = turns::Turns::messages(store, &parent.id)?;
+            (None, side_chat_context(&parent.id, &messages))
+        }
     };
     let now = now_ms();
-    StoredChatSession {
+    Ok(StoredChatSession {
         profile_id: parent.profile_id.clone(),
         id: format!("chat_{}", uuid::Uuid::new_v4()),
         project_id: parent.project_id.clone(),
@@ -482,10 +478,10 @@ pub fn side_chat_session(
         goal: None,
         active_leaf_id: None,
         side_parent_session_id: Some(parent.id.clone()),
-        side_parent_leaf_id: leaf.cloned(),
+        side_parent_leaf_id: leaf,
         created_at: now,
         updated_at: now,
-    }
+    })
 }
 
 pub fn replayed_attachments<'a>(
