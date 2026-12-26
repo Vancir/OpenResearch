@@ -39,7 +39,7 @@ function nativeSubagents(messages: ChatMessage[]): NativeSubagent[] {
   };
   for (const message of messages) for (const part of message.parts) visit(part, message);
   if (found.length) {
-    const status = agentStatuses(messages, new Set(found.map((row) => row.partId)));
+    const status = agentStatuses(messages, found.map((row) => row.partId));
     for (const row of found) row.state = status(row.partId);
   }
   return found;
