@@ -116,6 +116,92 @@ test('a branch from older messages restores its ancestors in a window showing on
   expect((await orx.api<History>(`${chat}/history`)).messages).toEqual((await orx.api<History>(`${chat}/messages`)).messages)
 })
 
+test('a paged chat keeps both versions of a recent turn and restores the common history', async ({ page, project, agent, orx }) => {
+  await project.open(page)
+  const feed = page.getByRole('feed')
+  const stop = page.getByRole('button', { name: 'Stop', exact: true })
+  agent.script('Start a run.', [{ say: 'Common starting point.' }])
+  await send(page, 'Start a run.')
+  await expect(feed.getByText('Common starting point.')).toBeVisible()
+  await expect(stop).toBeHidden()
+  const chat = `/api/chat/sessions/${/\/tasks\/([^/?#]+)/.exec(page.url())![1]!}`
+  for (let i = 0; i < 66; i++) await orx.api(`${chat}/shell`, { command: `echo common-${i}` })
+  agent.script('Original request.', [{ say: 'Original result.' }])
+  await send(page, 'Original request.')
+  await expect(feed.getByText('Original result.')).toBeVisible()
+  await expect(stop).toBeHidden()
+  const original = await orx.api<History>(`${chat}/messages`)
+  const messageId = original.messages.filter((m) => m.role === 'user').at(-1)!.id
+  agent.script('Edited request.', [{ say: 'Edited result.' }])
+  await orx.api(`${chat}/fork`, { messageId, text: 'Edited request.' })
+  await expect(feed.getByText('Edited result.')).toBeVisible()
+  await expect(stop).toBeHidden()
+  const all = await orx.api<History>(`${chat}/messages`)
+  const tail = await orx.api<History>(`${chat}/history`)
+  expect(tail.hasEarlier).toBe(true)
+  expect(tail.activeLeafId).toBe(all.activeLeafId)
+  expect(tail.messages).toEqual(all.messages.slice(-66))
+  const cursor = tail.messages[0]!.id
+  const older = await orx.api<History>(`${chat}/history?before=${cursor}`)
+  expect(older.pageBefore).toBe(cursor)
+  expect([...older.messages, ...tail.messages]).toEqual(all.messages)
+  expect((await orx.api<History>(`${chat}/history?from=${messageId}`)).messages).toEqual(all.messages)
+  await page.reload()
+  await expect(feed.getByText('Edited result.')).toBeVisible()
+  await feed.getByRole('button', { name: 'Previous version' }).click()
+  await expect(feed.getByText('Original result.')).toBeVisible()
+  await expect(feed.getByText('Edited result.')).toBeHidden()
+  expect((await orx.api<History>(`${chat}/history?from=${cursor}`)).messages).toEqual(tail.messages)
+  await feed.getByRole('button', { name: 'Next version' }).click()
+  await expect(feed.getByText('Edited result.')).toBeVisible()
+  await page.getByRole('button', { name: 'Load earlier messages' }).click()
+  await expect(feed.getByText('Common starting point.')).toBeVisible()
+})
+
+test('switching to an unseen branch hides the old conversation and allows retry after a failed read', async ({ page, project, agent, orx }) => {
+  await project.open(page)
+  const feed = page.getByRole('feed')
+  const stop = page.getByRole('button', { name: 'Stop', exact: true })
+  agent.script('Original question.', [{ say: 'Original answer.' }])
+  await send(page, 'Original question.')
+  await expect(feed.getByText('Original answer.')).toBeVisible()
+  await expect(stop).toBeHidden()
+  const chat = `/api/chat/sessions/${/\/tasks\/([^/?#]+)/.exec(page.url())![1]!}`
+  const original = await orx.api<History>(`${chat}/messages`)
+  agent.script('Alternate question.', [{ say: 'Alternate answer.' }])
+  await orx.api(`${chat}/fork`, { messageId: original.messages[0]!.id, text: 'Alternate question.' })
+  await expect(feed.getByText('Alternate answer.')).toBeVisible()
+  await expect(stop).toBeHidden()
+  for (let i = 0; i < 66; i++) await orx.api(`${chat}/shell`, { command: `echo alternate-${i}` })
+  await page.reload()
+  const latest = feed.getByText('alternate-65', { exact: true })
+  await expect(latest).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Load earlier messages' })).toBeEnabled()
+  const release = Promise.withResolvers<void>()
+  await page.route(`**${chat}/messages`, async (route) => {
+    await release.promise
+    await route.abort('connectionfailed')
+  }, { times: 1 })
+  try {
+    const pending = page.waitForRequest(`**${chat}/messages`)
+    await orx.api(`${chat}/branch`, { leafId: original.activeLeafId })
+    await pending
+    await expect(page.getByRole('status', { name: 'Loading conversation…' })).toBeVisible()
+    await expect(latest).toBeHidden()
+  } finally {
+    release.resolve()
+  }
+  const retry = page.getByRole('alert').getByRole('button', { name: 'Retry' })
+  await expect(retry).toBeVisible()
+  await page.route(`**${chat}/messages`, (route) => route.abort('connectionfailed'), { times: 1 })
+  const secondRead = page.waitForEvent('requestfailed', (request) => request.url().endsWith(`${chat}/messages`))
+  await orx.api(`${chat}/branch`, { leafId: original.activeLeafId })
+  await secondRead
+  await retry.click()
+  await expect(feed.getByText('Original answer.')).toBeVisible()
+  await expect(latest).toBeHidden()
+})
+
 test('a lost request for older history does not prevent resyncing the tail', async ({ page, project, agent, orx }) => {
   await project.open(page)
   agent.script('Compare scores.', [{ say: 'First result.' }])

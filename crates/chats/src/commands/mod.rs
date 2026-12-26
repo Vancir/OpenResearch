@@ -1702,7 +1702,7 @@ impl ChatMessages {
         // can only leave the leaf *ahead* of the list, which the client falls back on
         // safely — the other order hides a reply that is already in the list.
         let mut queued = state.chat.queued_items(&id);
-        let (messages, has_earlier, page_before) = loop {
+        let (messages, has_earlier, page_before, snapshot_leaf) = loop {
             let result = if let Some(query) = &query {
                 let page = turns::db::message_window(
                     &Store::open()?,
@@ -1715,9 +1715,14 @@ impl ChatMessages {
                     .iter()
                     .map(turns::transcript::stored_to_wire)
                     .collect();
-                (messages, page.has_earlier, page.page_before)
+                (
+                    messages,
+                    page.has_earlier,
+                    page.page_before,
+                    Some(page.active_leaf_id),
+                )
             } else {
-                (crate::list_messages(&id)?, false, None)
+                (crate::list_messages(&id)?, false, None, None)
             };
             let still_queued = state.chat.queued_items(&id);
             if still_queued == queued {
@@ -1731,7 +1736,7 @@ impl ChatMessages {
         Ok(ChatMessages {
             messages,
             queued,
-            active_leaf_id: session.active_leaf_id,
+            active_leaf_id: snapshot_leaf.unwrap_or(session.active_leaf_id),
             has_earlier,
             page_before,
         })

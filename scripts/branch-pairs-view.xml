@@ -1,0 +1,18 @@
+<signal name="linear_cold" label="线性 · 浏览器冷缓存" unit="×" digits="2" better="higher" />
+<signal name="early_cold" label="早期分支 · 浏览器冷缓存" unit="×" digits="2" better="higher" />
+<signal name="late_cold" label="近期分支 · 浏览器冷缓存" unit="×" digits="2" better="higher" />
+<signal name="linear_warm" label="线性 · 同页刷新" unit="×" digits="2" better="higher" />
+<signal name="early_warm" label="早期分支 · 同页刷新" unit="×" digits="2" better="higher" />
+<signal name="late_warm" label="近期分支 · 同页刷新" unit="×" digits="2" better="higher" />
+<signal name="linear_http" label="线性 · 历史请求" unit="×" digits="2" better="higher" />
+<signal name="early_http" label="早期分支 · 历史请求" unit="×" digits="2" better="higher" />
+<signal name="late_http" label="近期分支 · 历史请求" unit="×" digits="2" better="higher" />
+<signal name="linear_body" label="线性 · 历史响应体积比" unit="×" digits="2" better="higher" />
+<signal name="early_body" label="早期分支 · 历史响应体积比" unit="×" digits="2" better="higher" />
+<signal name="late_body" label="近期分支 · 历史响应体积比" unit="×" digits="2" better="higher" />
+<view headline="early_cold">
+  <stats title="浏览器冷缓存，原版中位数除以候选中位数" of="linear_cold early_cold late_cold" />
+  <stats title="同页刷新，原版中位数除以候选中位数" of="linear_warm early_warm late_warm" />
+  <stats title="历史请求，原版中位数除以候选中位数" of="linear_http early_http late_http" />
+  <stats title="历史响应体积比，原版中位数除以候选中位数" of="linear_body early_body late_body" />
+</view>
