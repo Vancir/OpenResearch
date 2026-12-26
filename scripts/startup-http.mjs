@@ -1,0 +1,205 @@
+import {createRequire} from 'node:module'
+import {resolve,join,basename} from 'node:path'
+import {readFileSync,existsSync} from 'node:fs'
+import {createHash} from 'node:crypto'
+import assert from 'node:assert/strict'
+const root=process.env.MENU_SOURCE||process.cwd()
+const cli=createRequire(resolve(root,'e2e/package.json'))
+const {chromium,webkit}=cli('@playwright/test')
+process.env.TEST_PARALLEL_INDEX='20'
+process.env.ORX_E2E_BINARY=resolve(process.argv[4],'orx')
+const {startAgentScripts}=await import(resolve(root,'e2e/src/agent.ts'))
+const {startOutside}=await import(resolve(root,'e2e/src/outside.ts'))
+const {startOrx}=await import(resolve(root,'e2e/src/orx.ts'))
+const {send}=await import(resolve(root,'e2e/src/test.ts'))
+const agent=await startAgentScripts(),outside=await startOutside(),engine=process.env.ENGINE||'chromium',browser=await ({chromium,webkit})[engine].launch()
+const rounds=Number(process.argv[2]||5)
+const n=Number(process.argv[3]||130)
+const hash=b=>createHash('sha256').update(b).digest('hex')
+const metrics=async session=>(await session.send('Performance.getMetrics')).metrics.find(m=>m.name==='TaskDuration').value*1000
+const frames=page=>page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(performance.now())))))
+function capture(target) {
+ window.detect=(wanted,inView)=>{
+  const start=performance.now()
+  window.mark=null
+  const tick=()=>{
+   const feed=document.querySelector('[role="feed"]')
+   if(feed?.textContent.includes(wanted)){
+    const walker=document.createTreeWalker(feed,NodeFilter.SHOW_TEXT)
+    while(walker.nextNode()){
+     const text=walker.currentNode
+     if(text.textContent.trim()!==wanted)continue
+     const r=text.parentElement.getBoundingClientRect()
+     if(!r.height || !r.width)continue
+     if(inView && (r.bottom<=0 || r.top>=innerHeight || !text.parentElement.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2))))continue
+     const found=performance.now()
+     requestAnimationFrame(()=>window.mark={start,found,end:performance.now()})
+     return
+    }
+   }
+   if(performance.now()-start<15000)requestAnimationFrame(tick)
+  }
+  requestAnimationFrame(tick)
+  return start
+ }
+ if(target)window.detect(target,true)
+}
+const mark=async page=>{
+ await page.waitForFunction(()=>window.mark!==null && window.mark!==undefined,undefined,{timeout:17000})
+ return page.evaluate(()=>window.mark)
+}
+const dirs=process.argv.slice(4)
+const bins=dirs.map(dir=>join(dir,'orx'))
+const builds=dirs.map(d=>hash(readFileSync(join(d,'dist/index.html'))))
+assert.equal(new Set(builds).size,dirs.length)
+const median=v=>{const a=[...v].sort((x,y)=>x-y);return (a[(a.length-1)>>1]+a[a.length>>1])/2}
+const samples=[]
+const locales=['en','zh-CN']
+const labels=['Load earlier messages','加载更早的消息']
+const smoke=rounds===0
+let orx
+try{
+ orx=await startOrx({agent,outside,claude:true})
+ await orx.onboard('',{harness:'claude-code'})
+ const project=await orx.createProject('interactive')
+ const create=async()=> (await orx.api('/api/chat/sessions',{projectId:project.id})).session.id
+ const id=await create()
+ const url=s=>orx.url+'/projects/'+project.id+'/tasks/'+s
+ const base='/api/chat/sessions/'+id
+ const seed=await browser.newPage()
+ await seed.goto(url(id))
+ agent.script('Start history.',[{say:'History ready.'}])
+ await send(seed,'Start history.')
+ await seed.getByText('History ready.',{exact:true}).waitFor()
+ await seed.getByRole('button',{name:'Stop',exact:true}).waitFor({state:'hidden'})
+ await seed.close()
+ for(let i=2;i<n;i++)await orx.api(base+'/shell',{command:'echo sample-'+i})
+ const all=await orx.api(base+'/messages')
+ const tail=await orx.api(base+'/history')
+ assert.equal(all.messages.length,n)
+ assert.equal(tail.messages.length,64)
+ assert.deepEqual(tail.messages,all.messages.slice(-64))
+ const earlier=await orx.api(base+'/history?before='+encodeURIComponent(tail.messages[0].id))
+ assert.deepEqual(earlier.messages,all.messages.slice(Math.max(0,n-128),n-64))
+ console.log('SOURCE',JSON.stringify({builds,engine,version:browser.version(),n,tail:hash(JSON.stringify(tail.messages))}))
+ for(let j=-1;j<rounds;j++){
+  const order=dirs.map((_,i)=>((Math.floor((j+1)/2)+i)%dirs.length))
+  if((j+1)%2)order.reverse()
+  if(smoke)order.reverse()
+  for(const variant of order){
+   console.log('BEGIN',j,variant)
+   await orx.restart('SIGTERM',{binary:bins[variant]})
+   assert.equal(hash(await (await fetch(url(id))).text()),builds[variant])
+   assert.deepEqual((await orx.api(base+'/history')).messages,tail.messages)
+   for(const lang of ((j+variant)%2 ? [1,0] : [0,1])){
+    const locale=locales[lang]
+    const context=await browser.newContext({viewport:{width:1440,height:900},locale:lang?'zh-CN':'en-US'})
+    try{
+     const page=await context.newPage()
+     const errors=[]
+     page.on('pageerror',e=>{errors.push(String(e));console.log('PAGEERROR',String(e))})
+     page.setDefaultTimeout(6000)
+     const session=engine==='chromium'?await context.newCDPSession(page):null
+     if(session)await session.send('Performance.enable')
+     await page.addInitScript(capture,'sample-'+(n-1))
+     const feed=page.getByRole('feed')
+     const checked=new Set()
+     page.on('response',response=>{
+      if(response.request().resourceType()==='script' && new URL(response.url()).pathname.startsWith('/assets/')){
+       if(!response.ok()||!response.headers()['cache-control']?.includes('immutable'))errors.push('script cache '+response.url())
+       checked.add(response.url())
+      }
+     })
+     const sample={j,variant,locale}
+     for(const mode of ['cold','warm']){
+      const res=mode==='cold'?await page.goto(url(id),{waitUntil:'commit'}):await page.reload({waitUntil:'commit'})
+      assert.equal(res.status(),200)
+      const {end:open,found}=await mark(page)
+      const rawTask=session?await metrics(session):null
+      await feed.getByText('sample-'+(n-1),{exact:true}).waitFor()
+      await page.getByRole('button',{name:labels[lang],exact:true}).waitFor({state:'attached'})
+      assert.equal(await page.locator('html').getAttribute('lang'),locale)
+      await frames(page)
+      const nav=await page.evaluate(()=>{
+       const rs=performance.getEntriesByType('resource')
+       const scripts=rs.filter(r=>new URL(r.name).pathname.endsWith('.js'))
+       const history=rs.filter(r=>/\/history(\?|$)/.test(r.name))
+       return {assets:scripts.length,body:scripts.reduce((s,r)=>s+r.encodedBodySize,0),transfer:scripts.reduce((s,r)=>s+r.transferSize,0),cached:scripts.filter(s=>s.transferSize===0).length,
+        first:history[0]?.startTime,reads:history.length,firstPaint:performance.getEntriesByName('first-contentful-paint')[0]?.startTime,
+        files:scripts.map(s=>new URL(s.name).pathname.split('/').pop())}
+      })
+      assert(nav.assets>0)
+      if(basename(dirs[variant])==='locale-only'){
+       const languages=nav.files.filter(f=>/^(en|zh-CN|fa|ar|es|hi|ko|ja|pl|ru|tr|vi|te)-/.test(f))
+       assert.equal(languages.length,1)
+       assert(languages[0].startsWith(locale+'-'))
+      }
+      if(engine==='chromium')assert(nav.reads>0 && nav.first<open)
+      sample[mode]={open,found,rawTask,...nav}
+     }
+     assert(checked.size>0)
+     if(engine==='chromium' && !smoke){
+      assert.deepEqual([...sample.cold.files].sort(),[...sample.warm.files].sort())
+      assert(sample.cold.transfer>0 && sample.cold.cached===0)
+      assert.equal(sample.warm.transfer,0)
+      assert.equal(sample.warm.cached,sample.warm.assets)
+     }
+     const thread=page.locator('.chat-thread')
+     const anchor=feed.getByText('sample-'+(n-64),{exact:true})
+     await thread.evaluate(el=>el.scrollTop=260)
+     await anchor.waitFor({state:'attached'})
+     await frames(page)
+     const req=page.waitForResponse(r=>new URL(r.url()).searchParams.get('before')===tail.messages[0].id)
+     const y=await anchor.evaluate(e=>{
+      e.closest('.chat-thread').scrollTop=0
+      return e.getBoundingClientRect().top
+     })
+     const reply=await req
+     assert.deepEqual((await reply.json()).messages,earlier.messages)
+     await feed.getByText('sample-'+(n-65),{exact:true}).waitFor()
+     await frames(page)
+     const y2=await anchor.evaluate(e=>e.getBoundingClientRect().top)
+     sample.anchor=[y,y2]
+     assert(Math.abs(y-y2)<=1,'offset '+y+' -> '+y2)
+     await thread.evaluate((el,needle)=>{window.detect(needle,true);el.scrollTop-=110},'sample-'+(n-65))
+     await mark(page)
+     if(j===-1){
+      const sibling=basename(dirs[variant])==='locale-only'?await context.newPage():null
+      if(sibling){
+       sibling.on('pageerror',e=>errors.push(String(e)))
+       await sibling.goto(url(id))
+       await sibling.getByRole('button',{name:labels[lang],exact:true}).waitFor({state:'attached'})
+      }
+      await page.getByRole('button',{name:lang?'设置':'Settings',exact:true}).click()
+      await page.getByRole('tab',{name:lang?'外观':'Appearance',exact:true}).click()
+      await page.getByText(lang?'简体中文':'English',{exact:true}).first().click()
+      await page.getByText(lang?'English':'简体中文',{exact:true}).last().click()
+      await page.waitForFunction(expected=>document.documentElement.lang===expected&&localStorage.getItem('orx:locale')===expected,locales[1-lang])
+      await page.getByText(lang?'Language':'语言',{exact:true}).first().waitFor()
+      if(sibling){
+       await sibling.getByRole('button',{name:labels[1-lang],exact:true}).waitFor({state:'attached',timeout:6000})
+       await sibling.close()
+      }
+      await page.goto(url(id))
+      await page.getByRole('button',{name:labels[1-lang],exact:true}).waitFor({state:'attached'})
+      await mark(page)
+      console.log('SWITCH',variant,locale,locales[1-lang])
+     }
+     assert.deepEqual(errors,[])
+     console.log('HTTP',JSON.stringify(sample))
+     if(j>=0)samples.push(sample)
+    }finally{await context.close()}
+   }
+  }
+ }
+ if(rounds){
+  assert.equal(samples.length,rounds*dirs.length*2)
+  const m={}
+  for(const variant of dirs.keys())for(const locale of locales)for(const mode of ['cold','warm']){
+   m[mode+'_'+locale+'_'+variant]=median(samples.filter(x=>x.variant===variant&&x.locale===locale).map(x=>x[mode].open))
+  }
+  console.log('::orx:: '+JSON.stringify({step:1,of:1,m}))
+ }
+}catch(error){console.error(error);if(orx)await orx.stop('SIGKILL');throw error}finally{
+ await browser.close();await orx?.close();await agent.close();await outside.close()
+}
