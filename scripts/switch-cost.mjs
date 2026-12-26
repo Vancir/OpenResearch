@@ -194,11 +194,27 @@ async function arm({base,alternate,mode}){
   }
   return res
  }
- performance.clearResourceTimings()
+ window.startSwitch=target=>{
+  performance.clearResourceTimings()
+  window.reads=[]
+  window.detect(target,true)
+ }
 }
-function record({start,found,end}){
- const resources=performance.getEntriesByType('resource').filter(e=>e.startTime>=start&&/\/(history|messages|branch)$/.test(new URL(e.name).pathname)).map(e=>({path:new URL(e.name).pathname.split('/').pop(),at:e.startTime-start,finish:e.responseEnd-start,bytes:e.decodedBodySize}))
- const reads=window.reads.filter(r=>r.start>=start).map(r=>({...r,start:r.start-start,headers:r.headers-start,decoded:r.decoded-start}))
+async function record({base,start,found,end}){
+ const paths=['branch','messages','history'].map(name=>base+'/'+name)
+ const entries=()=>performance.getEntriesByType('resource').filter(e=>paths.includes(new URL(e.name).pathname))
+ const deadline=performance.now()+5000
+ while(performance.now()<deadline){
+  const rows=entries()
+  if(rows.some(r=>new URL(r.name).pathname===paths[0]) && window.reads.every(r=>Number.isFinite(r.decoded)) &&
+     rows.length===1+window.reads.filter(r=>!r.replay).length)break
+  await new Promise(r=>setTimeout(r,20))
+ }
+ const resources=entries().map(e=>({path:new URL(e.name).pathname.split('/').pop(),at:e.startTime-start,finish:e.responseEnd-start,bytes:e.decodedBodySize}))
+ const reads=window.reads.map(r=>({...r,start:r.start-start,headers:r.headers-start,decoded:r.decoded-start}))
+ if(resources.filter(r=>r.path==='branch').length!==1||resources.some(r=>r.at<0||r.bytes<=0)||
+    reads.some(r=>r.start<0||!Number.isFinite(r.decoded))||resources.length!==1+reads.filter(r=>!r.replay).length)
+  throw Error('Switch resource mismatch '+JSON.stringify({resources,reads,start,found,end}))
  return {elapsed:end-start,found:found-start,resources,reads}
 }
 async function measure(s,variant,mode){
@@ -221,10 +237,31 @@ async function measure(s,variant,mode){
   assert(initial.length&&initial.every(b=>b>0))
   await page.evaluate(arm,{base:s.base,alternate:s.alternate,mode})
   await frames(page)
+  const finished=[]
+  const paths=[s.base+'/branch',s.base+'/history',s.base+'/messages']
+  page.on('requestfinished',req=>{
+   if(paths.includes(new URL(req.url()).pathname))finished.push(req)
+  })
+  const collect=async trial=>{
+   const sample=await page.evaluate(record,{...trial,base:s.base})
+   const deadline=Date.now()+5000
+   while(finished.length<sample.resources.length&&Date.now()<deadline)await new Promise(r=>setTimeout(r,20))
+   const network=[]
+   for(const req of finished.splice(0)){
+    const res=await req.response()
+    assert(res?.ok())
+    const path=new URL(req.url()).pathname.split('/').pop()
+    assert.equal(req.method(),path==='branch'?'POST':'GET')
+    network.push({path,status:res.status(),ms:req.timing().responseEnd})
+   }
+   assert.deepEqual(network.map(r=>r.path).sort(),sample.resources.map(r=>r.path).sort())
+   return {...sample,network}
+  }
   async function toShort(){
    const status=await page.evaluate(async ({base,leafId})=>{
-    window.detect('Alternative ready.',true)
+    window.startSwitch('Alternative ready.')
     const r=await fetch(base+'/branch',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({leafId})})
+    await r.arrayBuffer()
     return r.status
    },{base:s.base,leafId:s.alternate})
    assert.equal(status,200)
@@ -235,7 +272,7 @@ async function measure(s,variant,mode){
    await feed.getByText('History ready.',{exact:true}).waitFor()
    assert.equal(await orig.count(),0)
    await frames(page)
-   return page.evaluate(record,trial)
+   return collect(trial)
   }
   const first=await toShort()
   assert(first.resources.some(e=>e.path==='branch'))
@@ -247,13 +284,13 @@ async function measure(s,variant,mode){
   }
   const result={initial,first}
   if(mode==='live'){
-   await prev.evaluate((el,target)=>el.addEventListener('pointerdown',()=>window.detect(target,true),{once:true}),s.target)
+   await prev.evaluate((el,target)=>el.addEventListener('pointerdown',()=>window.startSwitch(target),{once:true}),s.target)
    await prev.click()
    const view=await mark(page)
    await orig.waitFor()
    assert.equal(await alt.count(),0)
    await frames(page)
-   result.button=await page.evaluate(record,view)
+   result.button=await collect(view)
    assert(result.button.resources.some(e=>e.path==='branch'))
    assert.equal((await orx.api(s.base+'/history')).activeLeafId,s.leaf)
    result.repeat=await toShort()
@@ -261,7 +298,7 @@ async function measure(s,variant,mode){
   assert.equal((await orx.api(s.base+'/history')).activeLeafId,s.alternate)
   assert.deepEqual(errors,[])
   return result
- }catch(e){console.error('CHECK',variant,mode,await page.evaluate(()=>[window.mark,window.reads,document.querySelector('[role=feed]')?.innerText.slice(-240)]));throw e}
+ }catch(e){console.error('CHECK',variant,mode,await page.evaluate(()=>[window.mark,window.reads,performance.getEntriesByType("resource").map(e=>[new URL(e.name).pathname,e.startTime,e.responseEnd]),document.querySelector('[role=feed]')?.innerText.slice(-240)]));throw e}
  finally{await page.close()}
 }
 const binaries=[process.env.ORX_E2E_BINARY,process.env.WINDOW_BINARY]
