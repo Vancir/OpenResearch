@@ -119,11 +119,13 @@ async function play(turn: Turn, text: string) {
       }
       if ('collab' in step) {
         const status = step.failed ? 'failed' : 'completed'
-        completed(turn, { id: `collab-${nextId++}`, type: 'collabAgentToolCall', tool: step.tool, receiverThreadIds: step.collab, status })
+        completed(turn, { id: `collab-${nextId++}`, type: 'collabAgentToolCall', tool: step.tool, receiverThreadIds: step.collab, agentPath: step.agentPath, status })
         for (const threadId of step.collab) {
           const turnId = `turn-${nextId++}`
-          notify('turn/started', { threadId, turn: { id: turnId, status: 'inProgress', items: [] } })
-          finishReader(threadId, turnId, step.report, status)
+          if (step.report) {
+            notify('turn/started', { threadId, turn: { id: turnId, status: 'inProgress', items: [] } })
+            finishReader(threadId, turnId, step.report, status)
+          } else notify('turn/completed', { threadId, turn: { id: turnId, status, items: [] } })
         }
         continue
       }

@@ -1,4 +1,5 @@
-import { useContext } from "react";
+import { useContext, useRef, useState, type KeyboardEvent } from "react";
+import { flushSync } from "react-dom";
 import { useQueries } from "@tanstack/react-query";
 import { Menu } from "@base-ui/react/menu";
 import { ChevronRight, Users } from "lucide-react";
@@ -47,6 +48,8 @@ function nativeSubagents(messages: ChatMessage[]): NativeSubagent[] {
 
 const selectNativeSubagents = (data: { messages: ChatMessage[] }) => nativeSubagents(data.messages);
 
+const PAGE_SIZE = 24;
+
 export function SubagentMenu({ sessionId, sessions, onOpenChat, onOpenSubagent }: {
   sessionId: string;
   sessions: ChatSession[];
@@ -56,6 +59,8 @@ export function SubagentMenu({ sessionId, sessions, onOpenChat, onOpenSubagent }
   const { portalContainer } = useContext(WorkspaceDomContext);
   const { getFullChatMessagesQuery, getSubagentTranscriptQuery } = useWorkspace().queries;
   const modelName = useModelName();
+  const trigger = useRef<HTMLButtonElement>(null);
+  const [limit, setLimit] = useState(PAGE_SIZE);
 
   const chats = sessions.filter((session) => mainChatId(sessions, session.id) === sessionId);
   const transcripts = useQueries({
@@ -94,11 +99,22 @@ export function SubagentMenu({ sessionId, sessions, onOpenChat, onOpenSubagent }
   const error = [...transcripts, ...snapshots].find((query) => query.error)?.error;
   if (rows.length === 0 && !error) return null;
 
+  const expandForKeyboard = (event: KeyboardEvent) => {
+    if (limit >= rows.length || event.nativeEvent.isComposing) return;
+    if (event.currentTarget === trigger.current && trigger.current.getAttribute("aria-expanded") !== "true") return;
+    const search = event.key.length === 1 && !event.metaKey && !event.altKey && !event.ctrlKey;
+    if (search || ["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) {
+      flushSync(() => setLimit(Infinity));
+    }
+  };
   const label = m.workspace_subagents();
   const item = <MenuItem className="data-highlighted:bg-surface data-popup-open:bg-surface" />;
   return (
-    <Menu.SubmenuRoot>
-      <Menu.SubmenuTrigger nativeButton delay={0} label={label} render={item}>
+    <Menu.SubmenuRoot
+      onOpenChange={(open, details) => { if (open && details.event.type === "keydown") setLimit(Infinity); }}
+      onOpenChangeComplete={(open) => { if (!open) setLimit(PAGE_SIZE); }}
+    >
+      <Menu.SubmenuTrigger ref={trigger} onKeyDownCapture={expandForKeyboard} nativeButton delay={0} label={label} render={item}>
         <span className="flex min-w-0 items-center gap-3"><Users size={16} className="shrink-0" aria-hidden="true" /><span className="truncate">{label}</span></span>
         <span className="flex shrink-0 items-center gap-1 text-xs tabular-nums text-subtext">
           {fmtNumber(rows.length)}
@@ -107,10 +123,22 @@ export function SubagentMenu({ sessionId, sessions, onOpenChat, onOpenSubagent }
       </Menu.SubmenuTrigger>
       <Menu.Portal container={portalContainer}>
         <Menu.Positioner className="z-70" alignOffset={-6} collisionPadding={8} positionMethod="fixed">
-          <Menu.Popup aria-label={label} className={cn(MENU_POPUP, "w-80 max-w-(--available-width) max-h-[min(384px,var(--available-height))] p-1.5")}>
-            {rows.map(({ key, chat, status, unknown, title, select }) => (
-              <Tooltip key={key} interactive content={autoDir(title)} side="top" className="w-full cursor-default">
-                <Menu.Item nativeButton label={title} render={item} onClick={select}>
+          <Menu.Popup
+            aria-label={label}
+            className={cn(MENU_POPUP, "w-80 max-w-(--available-width) max-h-[min(384px,var(--available-height))] p-1.5")}
+            finalFocus={(type) => type === "keyboard" ? trigger.current : false}
+            onKeyDownCapture={expandForKeyboard}
+            onScroll={({ currentTarget }) => {
+              if (limit >= rows.length) return;
+              const height = currentTarget.firstElementChild?.getBoundingClientRect().height;
+              if (!height) return;
+              const bottom = Math.ceil((currentTarget.scrollTop + currentTarget.clientHeight) / height);
+              if (bottom + PAGE_SIZE / 2 > limit) setLimit(bottom + PAGE_SIZE);
+            }}
+          >
+            {rows.slice(0, limit).map(({ key, chat, status, unknown, title, select }, index) => (
+              <Tooltip key={key} interactive content={autoDir(title)} side="top" className="flex w-full cursor-default">
+                <Menu.Item nativeButton label={title} render={item} onClick={select} aria-posinset={index + 1} aria-setsize={rows.length}>
                   <span className="flex min-w-0 items-center gap-2">
                     <span className="shrink-0"><HarnessLogo harness={chat.harness} size={14} /></span>
                     <span className="truncate">{title}</span>
@@ -122,6 +150,7 @@ export function SubagentMenu({ sessionId, sessions, onOpenChat, onOpenSubagent }
                 </Menu.Item>
               </Tooltip>
             ))}
+            {limit < rows.length && <div aria-hidden="true" style={{ height: `${(rows.length - limit) * 2}rem` }} />}
             {error && <div role="alert" className="px-2 py-1.5 text-sm text-accent-red">{m.workspace_subagents_failed({ error: error.message })}</div>}
           </Menu.Popup>
         </Menu.Positioner>
