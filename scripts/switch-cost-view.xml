@@ -1,0 +1,14 @@
+<signal name="p2_first" label="P2 首次切到短分支" unit="ms" digits="1" better="lower" />
+<signal name="live_first" label="候选首次切到短分支" unit="ms" digits="1" better="lower" />
+<signal name="p2_button" label="P2 点击上一版本" unit="ms" digits="1" better="lower" />
+<signal name="live_button" label="候选点击上一版本" unit="ms" digits="1" better="lower" />
+<signal name="p2_repeat" label="P2 再次切到短分支" unit="ms" digits="1" better="lower" />
+<signal name="live_repeat" label="候选再次切到短分支" unit="ms" digits="1" better="lower" />
+<signal name="full_first" label="完整历史内存回放" unit="ms" digits="1" better="lower" />
+<signal name="compact_first" label="仅短路径和同级版本回放" unit="ms" digits="1" better="lower" />
+<view headline="live_first">
+  <stats title="首次，接口切换至可见" of="p2_first live_first" />
+  <stats title="点击上一版本至长分支可见" of="p2_button live_button" />
+  <stats title="再次切换至短分支可见" of="p2_repeat live_repeat" />
+  <stats title="候选单向回放估算" of="full_first compact_first" />
+</view>
