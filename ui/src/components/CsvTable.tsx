@@ -14,7 +14,7 @@ import {
   type ColumnDef,
 } from "@tanstack/react-table";
 import { ArrowDown, ArrowUp, Search } from "lucide-react";
-import { useDeferredValue, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useDeferredValue, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { FILE_PREVIEW_BYTES } from "../api";
 import { detectDelimiter, parseCsv } from "../csv";
 import { fmtBytes } from "../i18n";
@@ -119,12 +119,24 @@ export function CsvTable({
     useFlushSync: false,
     count: rows.length,
     getScrollElement: () => scrollRef.current,
-    getItemKey: (index) => rows[index].id,
+    getItemKey: useCallback((index: number) => rows[index].id, [rows]),
     estimateSize: () => ROW_HEIGHT,
     scrollMargin: HEADER_HEIGHT,
     initialOffset: initialScroll.current?.top,
     overscan: 12,
   });
+  const horizontal = useVirtualizer({
+    useFlushSync: false,
+    horizontal: true,
+    count: leafColumns.length,
+    getScrollElement: () => scrollRef.current,
+    estimateSize: (index) => leafColumns[index].getSize(),
+    paddingStart: gutterWidth,
+    initialOffset: initialScroll.current?.left,
+    overscan: 4,
+  });
+  useLayoutEffect(() => horizontal.measure(), [horizontal, columns, table.state.columnSizing]);
+  const visibleColumns = horizontal.getVirtualItems();
 
   useLayoutEffect(() => {
     const scroller = scrollRef.current;
@@ -190,7 +202,7 @@ export function CsvTable({
           role="table"
           aria-label={fileName}
           aria-rowcount={rows.length + 1}
-          aria-colcount={columns.length}
+          aria-colcount={columns.length + 1}
           className="relative min-w-full text-sm text-text"
           style={{ width: totalWidth }}
         >
@@ -244,18 +256,19 @@ export function CsvTable({
                   className={`absolute left-0 flex hover:bg-hover-muted ${item.index % 2 ? "bg-hover-faint" : ""}`}
                   style={{ top: item.start - HEADER_HEIGHT, height: ROW_HEIGHT, width: totalWidth }}
                 >
-                  <div role="rowheader" className="sticky left-0 z-[1] shrink-0 bg-background border-e border-border-variant pe-2 text-end text-xs leading-7 text-muted tabular-nums select-none" style={{ width: gutterWidth }}>
+                  <div role="rowheader" aria-colindex={1} className="sticky left-0 z-[1] shrink-0 bg-background border-e border-border-variant pe-2 text-end text-xs leading-7 text-muted tabular-nums select-none" style={{ width: gutterWidth }}>
                     {Number(row.id) + 1}
                   </div>
-                  {leafColumns.map((column) => {
-                    const value = row.original[Number(column.id)] ?? "";
+                  {visibleColumns.map(({ index, start, size }) => {
+                    const value = row.original[index] ?? "";
                     return (
                       <div
-                        key={column.id}
+                        key={index}
                         role="cell"
+                        aria-colindex={index + 2}
                         title={value}
-                        className={`shrink-0 truncate px-3 leading-7 ${numeric[Number(column.id)] ? "text-end tabular-nums" : ""}`}
-                        style={{ width: column.getSize() }}
+                        className={`absolute truncate px-3 leading-7 ${numeric[index] ? "text-end tabular-nums" : ""}`}
+                        style={{ left: start, width: size }}
                       >
                         {value}
                       </div>

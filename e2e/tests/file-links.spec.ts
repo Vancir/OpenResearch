@@ -71,6 +71,54 @@ test('find in an open file follows matches and returns focus to the file', async
   await expect(editor).toHaveValue('alpha\nbeta\nalpha\n')
 })
 
+test('wide CSV previews keep columns aligned and searchable outside the visible range', async ({ page, project, agent }) => {
+  const columns = Array.from({ length: 96 }, (_, index) => index + 1)
+  const csv = [columns.map(i => `field${i}`), columns.map(i => 2000 + i), columns.map(i => 1000 + i)].join('\n')
+  agent.script('Show measurements.', [
+    { run: `printf '%s\\n' '${csv}' > wide.csv` },
+    { say: 'Open <file path="wide.csv" />.' },
+  ])
+  await project.open(page)
+  await send(page, 'Show measurements.')
+  await page.getByRole('button', { name: /wide\.csv/ }).click()
+  const table = page.getByRole('table', { name: 'wide.csv' })
+  const first = table.getByRole('cell', { name: '2001' })
+  const last = table.getByRole('cell', { name: '2096' })
+  await expect(table).toHaveAttribute('aria-colcount', '97')
+  await expect(first).toBeInViewport()
+  await expect(last).toHaveCount(0)
+  const bounds = await first.boundingBox()
+  if (!bounds) throw new Error('Expected the first cell to be visible')
+  const headerBox = await table.getByRole('columnheader', { name: 'field1', exact: true }).boundingBox()
+  if (!headerBox) throw new Error('Expected the first column header to be visible')
+  const x = headerBox.x + headerBox.width - 3
+  const y = headerBox.y + headerBox.height / 2
+  await page.mouse.move(x, y)
+  await page.mouse.down()
+  await page.mouse.move(x + 48, y, { steps: 4 })
+  await page.mouse.up()
+  await expect.poll(async () => (await first.boundingBox())?.width).toBeGreaterThan(bounds.width + 30)
+  const second = table.getByRole('cell', { name: '2002' })
+  const secondHeader = table.getByRole('columnheader', { name: 'field2', exact: true })
+  await expect.poll(async () => (await second.boundingBox())?.x).toBe((await secondHeader.boundingBox())?.x)
+  const header = table.getByRole('columnheader', { name: 'field96' })
+  const button = header.getByRole('button')
+  await table.getByRole('button', { name: 'field95' }).focus()
+  await page.keyboard.press('Tab')
+  await expect(button).toBeFocused()
+  await expect(last).toBeInViewport()
+  await expect(last).toHaveAttribute('aria-colindex', '97')
+  await expect(first).toHaveCount(0)
+  await page.keyboard.press('Enter')
+  await expect(header).toHaveAttribute('aria-sort', 'ascending')
+  await expect(table.getByRole('row').nth(1).getByRole('cell', { name: '1096' })).toBeInViewport()
+  await page.getByRole('textbox', { name: 'Filter rows' }).fill('2001')
+  await expect(table).toHaveAttribute('aria-rowcount', '2')
+  await expect(last).toBeInViewport()
+  await table.getByRole('button', { name: 'field1', exact: true }).focus()
+  await expect(first).toBeInViewport()
+})
+
 test('find includes file references in rendered checkout Markdown', async ({ page, project, agent }) => {
   agent.script('Write a guide.', [
     { run: "printf 'See [data.csv](data.csv) here.\\n' > guide.md && printf 'a,b\\n' > data.csv" },
