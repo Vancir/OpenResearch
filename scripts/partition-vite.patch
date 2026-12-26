@@ -1,0 +1,21 @@
+--- a/ui/vite.config.ts
++++ b/ui/vite.config.ts
+@@ -186,7 +186,17 @@
+     react(),
+     tailwindcss(),
+   ],
+-  build: { outDir },
++  build: {
++    outDir,
++    rollupOptions: {
++      output: {
++        manualChunks(id) {
++          const name = id.split("/src/paraglide/messages/")[1];
++          if (name && !name.startsWith("_")) return "messages-" + (name.length % 8);
++        },
++      },
++    },
++  },
+   // PDF.js's worker is an ES module.
+   worker: { format: "es" },
+   server: {

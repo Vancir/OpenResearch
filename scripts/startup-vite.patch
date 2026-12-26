@@ -1,0 +1,11 @@
+--- a/ui/vite.config.ts
++++ b/ui/vite.config.ts
+@@ -178,7 +178,7 @@
+     paraglideVitePlugin({
+       project: "./project.inlang",
+       outdir: "./src/paraglide",
+-      outputStructure: "message-modules",
++      outputStructure: "locale-modules",
+       emitTsDeclarations: true,
+       localStorageKey: "orx:locale",
+       strategy: ["localStorage", "preferredLanguage", "baseLocale"],
