@@ -101,6 +101,7 @@ try{
  assert.deepEqual(tail.messages,all.messages.slice(-64))
  const earlier=await orx.api(base+'/history?before='+encodeURIComponent(tail.messages[0].id))
  assert.deepEqual(earlier.messages,all.messages.slice(Math.max(0,n-128),n-64))
+ assert.equal(engine,"webkit")
  console.log('SOURCE',JSON.stringify({builds,engine,version:browser.version(),n,tail:hash(JSON.stringify(tail.messages))}))
  const perRound=dirs.length*locales.length
  let warmed=0
@@ -164,7 +165,7 @@ try{
      }
      sample.idle=idleSince(initial)
      assert(checked.size>0)
-     if(engine==='chromium' && !smoke){
+     if(!smoke){
       assert.deepEqual([...sample.cold.files].sort(),[...sample.warm.files].sort())
       assert(sample.cold.transfer>0 && sample.cold.cached===0)
       assert.equal(sample.warm.transfer,0)
@@ -223,7 +224,7 @@ try{
   assert.equal(samples.length,rounds*dirs.length*2)
   const m={}
   for(const variant of dirs.keys())for(const locale of locales)for(const mode of ['cold','warm']){
-   m[mode+'_'+locale+'_'+variant]=median(samples.filter(x=>x.variant===variant&&x.locale===locale).map(x=>x[mode].open))
+   m[mode+'_'+locale.replaceAll('-','_')+'_'+variant]=median(samples.filter(x=>x.variant===variant&&x.locale===locale).map(x=>x[mode].open))
   }
   report({step:samples.length,m})
  }
