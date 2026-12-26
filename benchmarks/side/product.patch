@@ -1,0 +1,80 @@
+diff --git a/crates/chats/src/forks.rs b/crates/chats/src/forks.rs
+index f58068e1..afaec030 100644
+--- a/crates/chats/src/forks.rs
++++ b/crates/chats/src/forks.rs
+@@ -273,2 +273 @@ impl Chats {
+-        let messages = turns::Turns::messages(&store, &parent.id)?;
+-        let mut session = side_chat_session(&parent, &messages);
++        let mut session = side_chat_session(&store, &parent)?;
+@@ -446,12 +445,9 @@ pub fn effective_bootstrap_context(
+-pub fn side_chat_session(
+-    parent: &StoredChatSession,
+-    messages: &[StoredChatMessage],
+-) -> StoredChatSession {
+-    let leaf = parent
+-        .active_leaf_id
+-        .as_ref()
+-        .filter(|id| messages.iter().any(|m| &m.id == *id));
+-    let bootstrap_context = if leaf.is_none() && !messages.is_empty() {
+-        side_chat_context(&parent.id, messages.iter())
+-    } else {
+-        None
++fn side_chat_session(store: &Store, parent: &StoredChatSession) -> Result<StoredChatSession> {
++    let (leaf, bootstrap_context) = match &parent.active_leaf_id {
++        Some(id) if turns::db::chat_message_in_session(store, &parent.id, id)? => {
++            (Some(id.clone()), None)
++        }
++        _ => {
++            let messages = turns::Turns::messages(store, &parent.id)?;
++            (None, side_chat_context(&parent.id, &messages))
++        }
+@@ -460 +456 @@ pub fn side_chat_session(
+-    StoredChatSession {
++    Ok(StoredChatSession {
+@@ -485 +481 @@ pub fn side_chat_session(
+-        side_parent_leaf_id: leaf.cloned(),
++        side_parent_leaf_id: leaf,
+@@ -488 +484 @@ pub fn side_chat_session(
+-    }
++    })
+diff --git a/crates/turns/src/db/history.rs b/crates/turns/src/db/history.rs
+index 385fd6b8..db73ce32 100644
+--- a/crates/turns/src/db/history.rs
++++ b/crates/turns/src/db/history.rs
+@@ -219,0 +220,8 @@ pub fn has_chat_messages(store: &Store, session_id: &str) -> Result<bool> {
++    .get_result(&mut *store.conn())?)
++}
++
++pub fn chat_message_in_session(store: &Store, session_id: &str, id: &str) -> Result<bool> {
++    use super::schema::chat_messages as m;
++    Ok(diesel::select(diesel::dsl::exists(
++        m::table.find(id).filter(m::session_id.eq(session_id)),
++    ))
+diff --git a/e2e/tests/chat-history.spec.ts b/e2e/tests/chat-history.spec.ts
+index efa077df..9c8a3223 100644
+--- a/e2e/tests/chat-history.spec.ts
++++ b/e2e/tests/chat-history.spec.ts
+@@ -5,0 +6,23 @@ type History = { messages: { id: string; role: string; parentId: string | null }
++test('a side chat uses the parent history from when it was opened', async ({ page, project, agent, orx }) => {
++  await project.open(page)
++  agent.script('Choose a baseline.', [{ say: 'Use the amber model.' }])
++  await send(page, 'Choose a baseline.')
++  await expect(page.getByText('Use the amber model.')).toBeVisible()
++  await expect(page.getByRole('button', { name: 'Stop', exact: true })).toBeHidden()
++  const chat = `/api/chat/sessions/${/\/tasks\/([^/?#]+)/.exec(page.url())![1]!}`
++  const { session } = await orx.api<{ session: { id: string } }>(`${chat}/side`, {})
++  agent.script('Change the baseline.', [{ say: 'Use the cobalt model.' }])
++  await send(page, 'Change the baseline.')
++  await expect(page.getByText('Use the cobalt model.')).toBeVisible()
++  const side = `/api/chat/sessions/${session.id}`
++  agent.script('Which baseline did I choose?', [{ say: 'The original one.' }])
++  await orx.api(`${side}/message`, { text: 'Which baseline did I choose?' })
++  await expect.poll(() => orx.api(`${side}/messages`)).toMatchObject({
++    messages: [{ role: 'user' }, { role: 'assistant', parts: expect.arrayContaining([expect.objectContaining({ text: 'The original one.' })]) }],
++  })
++  const prompt = readFileSync(orx.agentLog, 'utf8').split('\n').find((line) =>
++    line.includes('session/prompt') && line.includes('<orx-side-chat-context>') && line.includes('Which baseline did I choose?'))
++  expect(prompt).toContain('Use the amber model.')
++  expect(prompt).not.toContain('Use the cobalt model.')
++})
++
