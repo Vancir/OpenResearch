@@ -16,37 +16,49 @@ export function agentThreadIds(part: ChatPart): string[] {
   return Array.isArray(ids) ? ids.filter((id: unknown): id is string => typeof id === "string") : [];
 }
 
-export function agentStatuses(messages: ChatMessage[], selected: Set<string>) {
+export function agentStatuses(messages: ChatMessage[], ids: string[]) {
   const first = new Map<string, ChatPart>();
+  const wanted = new Set(ids);
   const threads = new Map<string, { order: number; latest: ChatPart; running: boolean }>();
-  let order = 0;
-  function record(id: string, part: ChatPart) {
-    const running = part.state?.status === "running" || threads.get(id)?.running === true;
-    threads.set(id, { order, latest: part, running });
-  }
+  const parents: ChatPart[] = [];
   function visit(parts: ChatPart[]) {
     for (const part of parts) {
-      order++;
-      if (selected.has(part.id) && !first.has(part.id)) first.set(part.id, part);
-      if (part.state?.input?.agentThreadIds) {
-        for (const id of agentThreadIds(part)) record(id, part);
-      }
-      if (!part.children?.length) continue;
-      for (const { id } of part.children) {
-        for (let i = id.indexOf(":"); i >= 0; i = id.indexOf(":", i + 1)) record(id.slice(0, i), part);
-      }
-      visit(part.children);
+      if (wanted.has(part.id) && !first.has(part.id)) first.set(part.id, part);
+      if (part.children?.length || part.state?.input?.agentThreadIds) parents.push(part);
+      if (part.children) visit(part.children);
     }
   }
   for (const message of messages) visit(message.parts);
-  return (partId: string) => {
-    const part = first.get(partId);
+  let longest = 0;
+  for (const part of first.values()) {
+    if (isParentUpdate(part)) continue;
+    for (const id of agentThreadIds(part)) {
+      longest = Math.max(longest, id.length);
+      threads.set(id, { order: -1, latest: part, running: false });
+    }
+  }
+  const record = (threadId: string, order: number) => {
+    const thread = threads.get(threadId);
+    if (!thread) return;
+    thread.latest = parents[order];
+    thread.order = order;
+    thread.running ||= thread.latest.state?.status === "running";
+  };
+  if (threads.size) parents.forEach((part, order) => {
+    for (const id of agentThreadIds(part)) record(id, order);
+    for (const child of part.children ?? []) {
+      const id = child.id;
+      for (let i = id.indexOf(":"); i >= 0 && i <= longest; i = id.indexOf(":", i + 1)) record(id.slice(0, i), order);
+    }
+  });
+  return (id: string) => {
+    const part = first.get(id);
     if (!part || isParentUpdate(part)) return part?.state?.status;
     let latest = part;
-    let last = 0;
+    let last = -1;
     let running = false;
-    for (const id of agentThreadIds(part)) {
-      const thread = threads.get(id);
+    for (const target of agentThreadIds(part)) {
+      const thread = threads.get(target);
       if (!thread) continue;
       running ||= thread.running;
       if (thread.order > last) {
