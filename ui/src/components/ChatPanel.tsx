@@ -3153,7 +3153,7 @@ export function ChatPanel({
           )}
           {activeId && (
             <RunBanner
-              key={activeId}
+              key={`runs:${activeId}`}
               sessionId={activeId}
               agent={assistantLabel}
               members={swarmQuestions?.members}
@@ -3163,7 +3163,7 @@ export function ChatPanel({
           )}
           {activeId && activeSession?.background && (!busy || activeSession.background.tasks?.some((task) => !task.chat)) && (
             <BackgroundTaskBanner
-              key={activeId}
+              key={`background:${activeId}`}
               sessionId={activeId}
               background={activeSession.background}
               after={after?.id}
