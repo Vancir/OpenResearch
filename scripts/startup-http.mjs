@@ -19,7 +19,9 @@ function cpu(){
  return {idle:ticks.reduce((n,c)=>n+c.idle,0),total:ticks.reduce((n,c)=>n+Object.values(c).reduce((s,t)=>s+t,0),0)}
 }
 const idleSince=(initial,now=cpu())=>(now.idle-initial.idle)/Math.max(1,now.total-initial.total)
+const report=signal=>console.log('::orx:: '+JSON.stringify(signal))
 if(Number(process.argv[2])>0){
+ report({phase:'prepare',step:0,of:1,unit:'fixtures'})
  let quiet=0
  for(let i=0;i<60&&quiet<3;i++){
   const t=cpu()
@@ -100,7 +102,11 @@ try{
  const earlier=await orx.api(base+'/history?before='+encodeURIComponent(tail.messages[0].id))
  assert.deepEqual(earlier.messages,all.messages.slice(Math.max(0,n-128),n-64))
  console.log('SOURCE',JSON.stringify({builds,engine,version:browser.version(),n,tail:hash(JSON.stringify(tail.messages))}))
+ const perRound=dirs.length*locales.length
+ let warmed=0
+ if(rounds)report({step:1})
  for(let j=-1;j<rounds;j++){
+  if(rounds&&j<=0)report({phase:j<0?'warmup':'measure',step:0,of:j<0?perRound:perRound*rounds,unit:'pairs'})
   const order=dirs.map((_,i)=>((Math.floor((j+1)/2)+i)%dirs.length))
   if((j+1)%2)order.reverse()
   if(smoke)order.reverse()
@@ -208,6 +214,7 @@ try{
      assert.deepEqual(errors,[])
      console.log('HTTP',JSON.stringify(sample))
      if(j>=0)samples.push(sample)
+     if(rounds)report({step:j<0?++warmed:samples.length})
     }finally{await context.close()}
    }
   }
@@ -218,7 +225,7 @@ try{
   for(const variant of dirs.keys())for(const locale of locales)for(const mode of ['cold','warm']){
    m[mode+'_'+locale+'_'+variant]=median(samples.filter(x=>x.variant===variant&&x.locale===locale).map(x=>x[mode].open))
   }
-  console.log('::orx:: '+JSON.stringify({step:1,of:1,m}))
+  report({step:samples.length,m})
  }
 }catch(error){console.error(error);if(orx)await orx.stop('SIGKILL');throw error}finally{
  await browser.close();await orx?.close();await agent.close();await outside.close()
