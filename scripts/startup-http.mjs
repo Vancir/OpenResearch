@@ -1,6 +1,8 @@
 import {createRequire} from 'node:module'
+import {cpus, loadavg} from 'node:os'
+import {setTimeout as pause} from 'node:timers/promises'
 import {resolve,join,basename} from 'node:path'
-import {readFileSync,existsSync} from 'node:fs'
+import {readFileSync} from 'node:fs'
 import {createHash} from 'node:crypto'
 import assert from 'node:assert/strict'
 const root=process.env.MENU_SOURCE||process.cwd()
@@ -12,6 +14,22 @@ const {startAgentScripts}=await import(resolve(root,'e2e/src/agent.ts'))
 const {startOutside}=await import(resolve(root,'e2e/src/outside.ts'))
 const {startOrx}=await import(resolve(root,'e2e/src/orx.ts'))
 const {send}=await import(resolve(root,'e2e/src/test.ts'))
+function cpu(){
+ const ticks=cpus().map(v=>v.times)
+ return {idle:ticks.reduce((n,c)=>n+c.idle,0),total:ticks.reduce((n,c)=>n+Object.values(c).reduce((s,t)=>s+t,0),0)}
+}
+const idleSince=(initial,now=cpu())=>(now.idle-initial.idle)/Math.max(1,now.total-initial.total)
+if(Number(process.argv[2])>0){
+ let quiet=0
+ for(let i=0;i<60&&quiet<3;i++){
+  const t=cpu()
+  await pause(3000)
+  const idle=idleSince(t)
+  quiet=idle>=0.5?quiet+1:0
+  console.log('PREFLIGHT',JSON.stringify({i,idle,quiet,load:loadavg()[0]}))
+ }
+ if(quiet<3)throw Error('Host busy during preflight. No timings collected.')
+}
 const agent=await startAgentScripts(),outside=await startOutside(),engine=process.env.ENGINE||'chromium',browser=await ({chromium,webkit})[engine].launch()
 const rounds=Number(process.argv[2]||5)
 const n=Number(process.argv[3]||130)
@@ -110,7 +128,8 @@ try{
        checked.add(response.url())
       }
      })
-     const sample={j,variant,locale}
+     const initial=cpu()
+     const sample={j,variant,locale,load:loadavg()[0]}
      for(const mode of ['cold','warm']){
       const res=mode==='cold'?await page.goto(url(id),{waitUntil:'commit'}):await page.reload({waitUntil:'commit'})
       assert.equal(res.status(),200)
@@ -137,6 +156,7 @@ try{
       if(engine==='chromium')assert(nav.reads>0 && nav.first<open)
       sample[mode]={open,found,rawTask,...nav}
      }
+     sample.idle=idleSince(initial)
      assert(checked.size>0)
      if(engine==='chromium' && !smoke){
       assert.deepEqual([...sample.cold.files].sort(),[...sample.warm.files].sort())
