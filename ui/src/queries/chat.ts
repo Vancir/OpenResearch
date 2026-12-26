@@ -90,17 +90,26 @@ export function createChatQueries(
         const earlier = typeof request === "object" ? request : undefined;
         const read = async () => {
           if (earlier && before?.hasEarlier && before.messages[0]?.id === earlier.before) {
-            const page = await api.getChatMessages(sessionId, signal, earlier);
+            const page = await api.getChatMessages(sessionId, signal, { ...earlier, compact: true });
             if (page.pageBefore !== earlier.before) return page;
             const latest = client.getQueryData<History>(queryKey) ?? before;
             const known = new Set(latest.messages.map((row) => row.id));
-            return { ...latest, hasEarlier: page.hasEarlier, messages: [...page.messages.filter((row) => !known.has(row.id)), ...latest.messages] };
+            return {
+              ...latest,
+              hasEarlier: page.hasEarlier,
+              branchOnly: latest.branchOnly || page.branchOnly,
+              messages: [...page.messages.filter((row) => !known.has(row.id)), ...latest.messages],
+            };
           }
           if (request === "full" || request === "expand" || (before && !before.hasEarlier && !before.branchOnly)) {
             return api.getChatMessages(sessionId, signal);
           }
-          if (request === "branch" || !before || before.branchOnly) {
+          if (request === "branch" || !before || before.needsBranch) {
             return api.getChatMessages(sessionId, signal, { compact: true });
+          }
+          if (before.branchOnly) {
+            const first = activePath(before.messages, before.activeLeafId).at(0);
+            return api.getChatMessages(sessionId, signal, { from: first?.id, compact: true });
           }
           return api.getChatMessages(sessionId, signal, { from: before.messages[0]?.id });
         };

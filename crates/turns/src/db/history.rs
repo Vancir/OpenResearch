@@ -80,10 +80,26 @@ pub fn message_window(
         while start > 0 && !boundary(start) {
             start -= 1;
         }
+        let window = &path[start..end];
         let start = if start == 0 { 0 } else { path[start] };
         let end = path.get(end).copied().unwrap_or(rows.len());
-        let compact = compact && from.is_none() && before.is_none() && path.len() <= PAGE;
-        if start > 0 || compact {
+        let selected = if compact
+            && (window.len() < end - start || before.is_some() && path.len() < rows.len())
+        {
+            let versions: std::collections::HashSet<_> =
+                window.iter().map(|&i| (&rows[i].1, &rows[i].2)).collect();
+            let indices: Vec<_> = rows
+                .iter()
+                .enumerate()
+                .filter_map(|(i, (_, parent, role))| {
+                    versions.contains(&(parent, role)).then_some(i)
+                })
+                .collect();
+            (!indices.iter().copied().eq(start..end)).then_some(indices)
+        } else {
+            None
+        };
+        if start > 0 || selected.is_some() {
             let prompts = super::links::with_prompts(session)
                 .select((m::id, m::parts_json))
                 .load::<(String, serde_json::Value)>(conn)?;
@@ -92,46 +108,37 @@ pub fn message_window(
                     parts
                         .iter()
                         .any(|part| part["type"] == "prompt" && part["prompt"]["resolved"] != true)
-                }) && (compact || rows[..start].iter().any(|row| row.0 == *id))
+                }) && selected.as_ref().map_or_else(
+                    || rows[..start].iter().any(|row| row.0 == *id),
+                    |indices| !indices.iter().any(|&i| rows[i].0 == *id),
+                )
             }) {
                 return full(conn);
             }
         }
-        if compact {
-            let active: std::collections::HashSet<_> =
-                path.iter().map(|&i| rows[i].0.as_str()).collect();
-            let selected: Vec<_> = rows
-                .iter()
-                .filter_map(|(id, parent, role)| {
-                    let sibling =
-                        role == "user" && parent.as_deref().is_none_or(|p| active.contains(p));
-                    (active.contains(id.as_str()) || sibling).then_some(id)
-                })
-                .collect();
-            if selected.len() >= rows.len() || selected.len() > PAGE * 2 {
-                return full(conn);
+        let messages = if let Some(indices) = &selected {
+            let mut messages = Vec::with_capacity(indices.len());
+            for chunk in indices.chunks(PAGE * 2) {
+                messages.extend(
+                    ordered
+                        .filter(m::id.eq_any(chunk.iter().map(|&i| &rows[i].0)))
+                        .select(super::StoredChatMessage::as_select())
+                        .load::<super::StoredChatMessage>(conn)?,
+                );
             }
-            return Ok(MessageWindow {
-                messages: ordered
-                    .filter(m::id.eq_any(selected))
-                    .select(super::StoredChatMessage::as_select())
-                    .load(conn)?,
-                active_leaf_id: leaf,
-                has_earlier: false,
-                branch_only: true,
-                page_before: None,
-            });
-        }
-        let messages = ordered
-            .offset(start as i64)
-            .limit((end - start) as i64)
-            .select(super::StoredChatMessage::as_select())
-            .load(conn)?;
+            messages
+        } else {
+            ordered
+                .offset(start as i64)
+                .limit((end - start) as i64)
+                .select(super::StoredChatMessage::as_select())
+                .load(conn)?
+        };
         Ok(MessageWindow {
             messages,
             active_leaf_id: leaf,
             has_earlier: start > 0,
-            branch_only: false,
+            branch_only: selected.is_some(),
             page_before: before.map(str::to_owned),
         })
     })
