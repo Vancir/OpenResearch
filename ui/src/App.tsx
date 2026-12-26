@@ -1,5 +1,7 @@
 import {
   type ComponentProps,
+  lazy,
+  Suspense,
   useContext,
   useCallback,
   useEffect,
@@ -109,19 +111,17 @@ import { findPartById } from "./components/chat/ToolRows";
 import { spawnRowTitle } from "./components/chat/SubagentTranscript";
 import type { FocusedMessage } from "./components/chat/Transcript";
 import { OptionPicker, usePopover } from "./components/ModelPicker";
-import { SubagentTab } from "./components/SubagentTab";
-import { CodeTab, type CodeView } from "./components/CodeTab";
-import { WorktreeTab, type WorktreeView } from "./components/WorktreeTab";
+import type { CodeView } from "./components/CodeTab";
+import type { WorktreeView } from "./components/WorktreeTab";
 import { ArtifactsTab, findArtifactEntry } from "./components/ArtifactsTab";
 import { ClosableTab } from "./components/ClosableTab";
 import { TabStrip } from "./components/TabStrip";
 import type { LogSeek } from "./logWindow";
-import { DetailDrawer, type ExperimentView } from "./components/DetailDrawer";
-import { FileViewer, type FileScrollPosition } from "./components/FileViewer";
+import type { ExperimentView } from "./components/DetailDrawer";
+import type { FileScrollPosition } from "./components/FileViewer";
 import { confirmFileDiscard, FileBufferSession, isDirtyFileBuffer } from "./fileSync";
 import { DirectorCheckinBar } from "./components/swarm/DirectorCheckinBar";
 import type { SwarmLaunchRequest } from "./components/swarm/SwarmProposalDock";
-import { SwarmBoardView } from "./components/swarm/SwarmBoardView";
 import { SwarmDock } from "./components/swarm/SwarmDock";
 import { SwarmIcon } from "./components/swarm/SwarmIcon";
 import { NewProjectDialog } from "./components/ProjectsHome";
@@ -154,6 +154,36 @@ import {
 } from "./components/swarm/SwarmBoardContext";
 import { SwarmMentions } from "./components/swarm/MentionChip";
 import { asAgentShape, memberToneClasses } from "./components/swarm/swarmConfig";
+
+const LazySubagentTab = lazy(() => import("./components/SubagentTab").then((module) => ({ default: module.SubagentTab })));
+function SubagentTab(props: ComponentProps<typeof LazySubagentTab>) {
+  return <Suspense fallback={<Spinner />}><LazySubagentTab {...props} /></Suspense>;
+}
+
+const LazyCodeTab = lazy(() => import("./components/CodeTab").then((module) => ({ default: module.CodeTab })));
+function CodeTab(props: ComponentProps<typeof LazyCodeTab>) {
+  return <Suspense fallback={<Spinner />}><LazyCodeTab {...props} /></Suspense>;
+}
+
+const LazyWorktreeTab = lazy(() => import("./components/WorktreeTab").then((module) => ({ default: module.WorktreeTab })));
+function WorktreeTab(props: ComponentProps<typeof LazyWorktreeTab>) {
+  return <Suspense fallback={<Spinner />}><LazyWorktreeTab {...props} /></Suspense>;
+}
+
+const LazyDetailDrawer = lazy(() => import("./components/DetailDrawer").then((module) => ({ default: module.DetailDrawer })));
+function DetailDrawer(props: ComponentProps<typeof LazyDetailDrawer>) {
+  return <Suspense fallback={<Spinner />}><LazyDetailDrawer {...props} /></Suspense>;
+}
+
+const LazyFileViewer = lazy(() => import("./components/FileViewer").then((module) => ({ default: module.FileViewer })));
+function FileViewer(props: ComponentProps<typeof LazyFileViewer>) {
+  return <Suspense fallback={<Spinner />}><LazyFileViewer {...props} /></Suspense>;
+}
+
+const LazySwarmBoardView = lazy(() => import("./components/swarm/SwarmBoardView").then((module) => ({ default: module.SwarmBoardView })));
+function SwarmBoardView(props: ComponentProps<typeof LazySwarmBoardView>) {
+  return <Suspense fallback={<Spinner />}><LazySwarmBoardView {...props} /></Suspense>;
+}
 
 type SwarmTab = { key: string; swarmId: string; member: SwarmMember | null };
 const SWARM_BOARD_TAB = "swarm:board";

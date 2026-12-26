@@ -1,0 +1,1 @@
+{"plan":[{"phase":"build","of":2,"unit":"variants"},{"phase":"prepare","of":1,"unit":"fixtures"},{"phase":"warmup","of":6,"unit":"pairs"},{"phase":"measure","of":36,"unit":"pairs"}]}
