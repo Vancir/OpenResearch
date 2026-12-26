@@ -62,12 +62,14 @@ export function SubagentMenu({ sessionId, sessions, onOpenChat, onOpenSubagent }
     queries: chats.map((chat) => ({ ...getFullChatMessagesQuery(chat.id), refetchOnMount: true, select: selectNativeSubagents })),
   });
   const native = chats.flatMap((chat, index) => (transcripts[index]?.data ?? []).map((agent) => ({ chat, agent })));
+  const external = native.filter(({ agent }) => agent.transcript.native || agent.transcript.opencode);
   const snapshots = useQueries({
-    queries: native.map(({ chat, agent }) => ({
+    queries: external.map(({ chat, agent }) => ({
       ...getSubagentTranscriptQuery(chat.id, agent.partId, agent.transcript, agent.messageId),
-      enabled: agent.state !== "error" && Boolean(agent.transcript.native || agent.transcript.opencode),
+      enabled: agent.state !== "error",
     })),
   });
+  const byAgent = new Map(external.map((entry, index) => [entry, snapshots[index]]));
 
   const rows = [
     ...chats.filter((chat) => chat.delegate).map((chat) => {
@@ -78,15 +80,16 @@ export function SubagentMenu({ sessionId, sessions, onOpenChat, onOpenSubagent }
         select: () => onOpenChat(chat.id),
       };
     }),
-    ...native.map(({ chat, agent }, index) => {
-      const { data, isError, isLoading } = snapshots[index];
+    ...native.map((entry) => {
+      const { chat, agent } = entry;
+      const { data, isError, isLoading } = byAgent.get(entry) ?? {};
       const state = data?.state?.status ?? agent.state;
       const status: DelegateStatus | null = isLoading || isError ? null
         : state === "error" ? "failed"
           : state === "completed" ? "finished"
             : data || chat.busy ? "running" : "stopped";
       return {
-        key: `${chat.id}:${agent.partId}`, chat, status, unknown: isError, startedAt: agent.startedAt, title: agent.label,
+        key: `${chat.id}:${agent.partId}`, chat, status, unknown: Boolean(isError), startedAt: agent.startedAt, title: agent.label,
         select: () => onOpenSubagent(chat.id, agent.partId, agent.label),
       };
     }),
