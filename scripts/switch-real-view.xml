@@ -1,0 +1,20 @@
+<signal name="p2_first" label="P2 首次切到短分支" unit="ms" digits="1" better="lower" />
+<signal name="live_first" label="上版 首次切到短分支" unit="ms" digits="1" better="lower" />
+<signal name="index_first" label="仅索引 首次切到短分支" unit="ms" digits="1" better="lower" />
+<signal name="compact_first" label="仅按分支读取 首次切到短分支" unit="ms" digits="1" better="lower" />
+<signal name="both_first" label="合并版 首次切到短分支" unit="ms" digits="1" better="lower" />
+<signal name="p2_button" label="P2 点击返回长分支" unit="ms" digits="1" better="lower" />
+<signal name="live_button" label="上版 点击返回长分支" unit="ms" digits="1" better="lower" />
+<signal name="index_button" label="仅索引 点击返回长分支" unit="ms" digits="1" better="lower" />
+<signal name="compact_button" label="仅按分支读取 点击返回长分支" unit="ms" digits="1" better="lower" />
+<signal name="both_button" label="合并版 点击返回长分支" unit="ms" digits="1" better="lower" />
+<signal name="p2_repeat" label="P2 重复切到短分支" unit="ms" digits="1" better="lower" />
+<signal name="live_repeat" label="上版 重复切到短分支" unit="ms" digits="1" better="lower" />
+<signal name="index_repeat" label="仅索引 重复切到短分支" unit="ms" digits="1" better="lower" />
+<signal name="compact_repeat" label="仅按分支读取 重复切到短分支" unit="ms" digits="1" better="lower" />
+<signal name="both_repeat" label="合并版 重复切到短分支" unit="ms" digits="1" better="lower" />
+<view headline="both_first">
+  <stats title="首次切到短分支" of="p2_first live_first index_first compact_first both_first" />
+  <stats title="点击返回长分支" of="p2_button live_button index_button compact_button both_button" />
+  <stats title="重复切到短分支" of="p2_repeat live_repeat index_repeat compact_repeat both_repeat" />
+</view>

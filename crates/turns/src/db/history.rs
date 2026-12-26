@@ -8,6 +8,7 @@ pub struct MessageWindow {
     pub messages: Vec<super::StoredChatMessage>,
     pub active_leaf_id: Option<String>,
     pub has_earlier: bool,
+    pub branch_only: bool,
     pub page_before: Option<String>,
 }
 
@@ -16,6 +17,7 @@ pub fn message_window(
     session: &str,
     before: Option<&str>,
     from: Option<&str>,
+    compact: bool,
 ) -> Result<MessageWindow> {
     use super::schema::{chat_messages as m, turn_sessions as t};
     const PAGE: usize = 64;
@@ -40,6 +42,7 @@ pub fn message_window(
                     .load(conn)?,
                 active_leaf_id: leaf.clone(),
                 has_earlier: false,
+                branch_only: false,
                 page_before: None,
             })
         };
@@ -79,7 +82,8 @@ pub fn message_window(
         }
         let start = if start == 0 { 0 } else { path[start] };
         let end = path.get(end).copied().unwrap_or(rows.len());
-        if start > 0 {
+        let compact = compact && from.is_none() && before.is_none() && path.len() <= PAGE;
+        if start > 0 || compact {
             let prompts = super::links::with_prompts(session)
                 .select((m::id, m::parts_json))
                 .load::<(String, serde_json::Value)>(conn)?;
@@ -88,10 +92,35 @@ pub fn message_window(
                     parts
                         .iter()
                         .any(|part| part["type"] == "prompt" && part["prompt"]["resolved"] != true)
-                }) && rows[..start].iter().any(|row| row.0 == *id)
+                }) && (compact || rows[..start].iter().any(|row| row.0 == *id))
             }) {
                 return full(conn);
             }
+        }
+        if compact {
+            let active: std::collections::HashSet<_> =
+                path.iter().map(|&i| rows[i].0.as_str()).collect();
+            let selected: Vec<_> = rows
+                .iter()
+                .filter_map(|(id, parent, role)| {
+                    let sibling =
+                        role == "user" && parent.as_deref().is_none_or(|p| active.contains(p));
+                    (active.contains(id.as_str()) || sibling).then_some(id)
+                })
+                .collect();
+            if selected.len() >= rows.len() || selected.len() > PAGE * 2 {
+                return full(conn);
+            }
+            return Ok(MessageWindow {
+                messages: ordered
+                    .filter(m::id.eq_any(selected))
+                    .select(super::StoredChatMessage::as_select())
+                    .load(conn)?,
+                active_leaf_id: leaf,
+                has_earlier: false,
+                branch_only: true,
+                page_before: None,
+            });
         }
         let messages = ordered
             .offset(start as i64)
@@ -102,6 +131,7 @@ pub fn message_window(
             messages,
             active_leaf_id: leaf,
             has_earlier: start > 0,
+            branch_only: false,
             page_before: before.map(str::to_owned),
         })
     })

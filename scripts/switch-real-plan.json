@@ -1,0 +1,1 @@
+{"plan":[{"phase":"build","of":3,"unit":"variants"},{"phase":"seed","of":1024,"unit":"messages"},{"phase":"compare","of":60,"unit":"cases"}]}

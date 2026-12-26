@@ -1329,7 +1329,7 @@ export function ChatPanel({
           else showAlert(m.chat_nothing_to_export(), "info");
         };
         if (activeId && historyQuery.data?.hasEarlier) {
-          void loadEarlierMessages(activeId, true).then((data) => {
+          void loadEarlierMessages(activeId, "expand").then((data) => {
             if (data) save(activePath(data.messages, data.activeLeafId));
           }).catch((error: unknown) => showAlert(error instanceof Error ? error.message : String(error), "error"));
         } else save(messages);
@@ -1551,8 +1551,12 @@ export function ChatPanel({
     }
   }, [queued]);
   const hasEarlier = historyQuery.data?.hasEarlier ?? false;
-  const incompleteBranch = hasEarlier && (messages[0] !== allMessages[0]
-    || (!!activeLeafId && !messages.some((message) => message.id === activeLeafId)));
+  const branchOnly = historyQuery.data?.branchOnly ?? false;
+  const needsBranch = historyQuery.data?.needsBranch ?? false;
+  const incompleteBranch = needsBranch || (hasEarlier || branchOnly) && (
+    (hasEarlier ? messages[0] !== allMessages[0] : !!messages[0]?.parentId)
+    || (!!activeLeafId && !messages.some((message) => message.id === activeLeafId))
+  );
   const historyLoading = !!activeId && (historyQuery.isPending || incompleteBranch);
   const pendingNativePrompts = busy ? messages.flatMap((message) => message.parts.flatMap((part) =>
     part.type === "prompt" && part.prompt && !part.prompt.resolved && part.prompt.nativeId ? [part.prompt] : [],
@@ -1792,18 +1796,21 @@ export function ChatPanel({
   const demoHintId = useId();
   const demoHintVisible =
     projectId === DEMO_PROJECT_ID && draft === DEMO_RUN_EXPERIMENT_PROMPT && !demoHintDismissed;
-  const loadEarlier = useCallback((all = false) => {
-    if (!activeId || !hasEarlier) return;
-    void loadEarlierMessages(activeId, all).catch((error: unknown) => {
+  const loadEarlier = useCallback((mode: "earlier" | "expand" | "branch" = "earlier") => {
+    if (!activeId || (!hasEarlier && (mode === "earlier" || (!branchOnly && !needsBranch)))) return;
+    void loadEarlierMessages(activeId, mode).catch((error: unknown) => {
       if (!(error instanceof CancelledError)) showAlert(error instanceof Error ? error.message : String(error), "error");
     });
-  }, [activeId, hasEarlier, loadEarlierMessages]);
+  }, [activeId, hasEarlier, branchOnly, needsBranch, loadEarlierMessages]);
+  const forkedForNonce = useRef<number | undefined>(undefined);
+  const locatedForNonce = useRef<number | undefined>(undefined);
   const targetMessage = focusedMessage?.sessionId === activeId ? focusedMessage.messageId : null;
   const missingTarget = targetMessage && !allMessages.some((message) => message.id === targetMessage);
   const recoverBranch = incompleteBranch && !historyQuery.isFetching && !historyQuery.error;
   useEffect(() => {
-    if (missingTarget || recoverBranch) loadEarlier(true);
-  }, [missingTarget, recoverBranch, targetMessage, loadEarlier]);
+    if (missingTarget && focusedMessage?.nonce !== locatedForNonce.current) loadEarlier("expand");
+    else if (recoverBranch) loadEarlier("branch");
+  }, [missingTarget, recoverBranch, targetMessage, focusedMessage?.nonce, loadEarlier]);
   const updateTranscriptBottom = useCallback((el: HTMLDivElement) => {
     const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
     const atBottom = distance < bottomThreshold;
@@ -2422,23 +2429,22 @@ export function ChatPanel({
     [workspace, activeId, busy, dispatch],
   );
 
-  const forkedForNonce = useRef<number | undefined>(undefined);
   useEffect(() => {
-    if (!focusedMessage || focusedMessage.sessionId !== activeId || busy) return;
-    if (forkedForNonce.current === focusedMessage.nonce) return;
+    if (!focusedMessage || focusedMessage.sessionId !== activeId || busy || incompleteBranch) return;
+    if (locatedForNonce.current === focusedMessage.nonce) return;
     const { messageId } = focusedMessage;
     if (messages.some((message) => message.id === messageId)) {
-      forkedForNonce.current = focusedMessage.nonce;
+      locatedForNonce.current = focusedMessage.nonce;
       return;
     }
-    if (!allMessages.some((message) => message.id === messageId)) return;
+    if (forkedForNonce.current === focusedMessage.nonce || !allMessages.some((message) => message.id === messageId)) return;
     forkedForNonce.current = focusedMessage.nonce;
     const previous = activeLeafRef.current;
     if (focusedMessage.query && previous) {
       setBranchReturn((current) => current?.sessionId === activeId ? current : { sessionId: activeId, leafId: previous });
     }
     selectBranch(messageId);
-  }, [focusedMessage, activeId, busy, messages, allMessages, selectBranch]);
+  }, [focusedMessage, activeId, busy, incompleteBranch, messages, allMessages, selectBranch]);
   const restoreSearchBranch = useCallback(() => {
     if (!branchReturn || branchReturn.sessionId !== activeId) return;
     selectBranch(branchReturn.leafId);
@@ -2880,7 +2886,7 @@ export function ChatPanel({
         ) : historyError ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-3 p-5 text-subtext" role="alert">
             <p>{historyError.message}</p>
-            <Button onClick={() => incompleteBranch ? loadEarlier(true) : void historyQuery.refetch()}>{m.app_retry()}</Button>
+            <Button onClick={() => incompleteBranch ? loadEarlier("branch") : void historyQuery.refetch()}>{m.app_retry()}</Button>
           </div>
         ) : (historyLoading || (contentLoading && activeId)) && !launching ? (
           <div className="chat-loading flex-1 min-h-0 overflow-hidden [scrollbar-gutter:stable_both-edges]" role="status" aria-label={m.chat_panel_loading_conversation()} aria-busy="true">
