@@ -1305,6 +1305,7 @@
   "chat_recheck_setup": "أعد فحص إعداده.",
   "chat_pasted_image": "صورة ملصقة",
   "chat_type_custom_answer": "اكتب إجابة مخصصة…",
+  "chat_load_earlier": "تحميل الرسائل السابقة",
   "chat_delivered": "تم التسليم",
   "chat_delivery_unconfirmed": "التسليم غير مؤكد",
   "chat_sends_after_compacting": "يُرسل بعد الضغط…",

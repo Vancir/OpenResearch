@@ -1332,6 +1332,7 @@
   "chat_recheck_setup": "Kurulumunu yeniden denetleyin.",
   "chat_pasted_image": "Yapıştırılan görsel",
   "chat_type_custom_answer": "Özel bir yanıt yazın…",
+  "chat_load_earlier": "Önceki mesajları yükle",
   "chat_delivered": "İletildi",
   "chat_delivery_unconfirmed": "Teslimat doğrulanmadı",
   "chat_sends_after_compacting": "Sıkıştırmadan sonra gönderilecek…",

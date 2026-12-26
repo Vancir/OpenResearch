@@ -1306,6 +1306,7 @@
   "chat_recheck_setup": "Sprawdź ponownie jego konfigurację.",
   "chat_pasted_image": "Wklejony obraz",
   "chat_type_custom_answer": "Wpisz własną odpowiedź…",
+  "chat_load_earlier": "Wczytaj wcześniejsze wiadomości",
   "chat_delivered": "Dostarczono",
   "chat_delivery_unconfirmed": "Brak potwierdzenia dostarczenia",
   "chat_sends_after_compacting": "Wyśle się po skróceniu kontekstu…",

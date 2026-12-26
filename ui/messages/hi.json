@@ -1306,6 +1306,7 @@
   "chat_recheck_setup": "इसका सेटअप फिर से जाँचें।",
   "chat_pasted_image": "पेस्ट की गई इमेज",
   "chat_type_custom_answer": "अपना जवाब टाइप करें…",
+  "chat_load_earlier": "पहले के संदेश लोड करें",
   "chat_delivered": "पहुँच गया",
   "chat_delivery_unconfirmed": "डिलीवरी की पुष्टि नहीं हुई",
   "chat_sends_after_compacting": "संक्षिप्त करने के बाद भेजा जाएगा…",

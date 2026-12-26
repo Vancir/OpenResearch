@@ -1306,6 +1306,7 @@
   "chat_recheck_setup": "설정을 다시 확인하세요.",
   "chat_pasted_image": "붙여넣은 이미지",
   "chat_type_custom_answer": "직접 답변 입력…",
+  "chat_load_earlier": "이전 메시지 불러오기",
   "chat_delivered": "전달됨",
   "chat_delivery_unconfirmed": "전달 미확인",
   "chat_sends_after_compacting": "압축 후 전송…",

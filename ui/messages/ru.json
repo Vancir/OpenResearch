@@ -1306,6 +1306,7 @@
   "chat_recheck_setup": "Проверьте его настройку снова.",
   "chat_pasted_image": "Вставленное изображение",
   "chat_type_custom_answer": "Введите свой ответ…",
+  "chat_load_earlier": "Загрузить предыдущие сообщения",
   "chat_delivered": "Доставлено",
   "chat_delivery_unconfirmed": "Доставка не подтверждена",
   "chat_sends_after_compacting": "Отправится после сжатия…",

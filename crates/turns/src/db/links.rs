@@ -179,7 +179,9 @@ pub fn message_native_ids(
 
 const PROMPT_PART_JSONB: &str = "\x47type\x67prompt";
 
-fn with_prompts(session_id: &str) -> chat_messages::BoxedQuery<'_, diesel::sqlite::Sqlite> {
+pub(super) fn with_prompts(
+    session_id: &str,
+) -> chat_messages::BoxedQuery<'_, diesel::sqlite::Sqlite> {
     chat_messages::table
         .filter(chat_messages::session_id.eq(session_id))
         .filter(store_sql::contains_text(

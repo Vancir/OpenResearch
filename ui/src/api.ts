@@ -1936,12 +1936,19 @@ export function createApi(
   const openSideChat = (sessionId: string, agent?: AgentSelection) =>
     call("chats.openSide", { id: sessionId }, { agent }).then((r) => r.session);
 
-  const getChatMessages = (sessionId: string, signal?: AbortSignal) =>
-    call("chats.messages", { id: sessionId }, null, signal).then((r) => ({
+  const getChatMessages = async (sessionId: string, signal?: AbortSignal, page?: { before?: string; from?: string }) => {
+    const response = page && await request("chats.history", { id: sessionId }, page, { signal });
+    const r = response && response.status !== 404
+      ? await json<Commands["chats.history"]["output"]>(response)
+      : await call("chats.messages", { id: sessionId }, null, signal);
+    return {
       messages: r.messages as ChatMessage[],
       queued: r.queued,
       activeLeafId: r.activeLeafId ?? null,
-    }));
+      hasEarlier: r.hasEarlier ?? false,
+      pageBefore: r.pageBefore ?? null,
+    };
+  };
 
   const cancelQueuedMessage = (sessionId: string, itemId: string) =>
     call("chats.queue.cancel", { id: sessionId, itemId }, null);
@@ -2110,8 +2117,8 @@ export function createApi(
   const dismissShownRun = (sessionId: string, runId: string) =>
     call("chats.dismissShownRun", { id: sessionId, run_id: runId }, null);
 
-  const getSubagentTranscript = (sessionId: string, partId: string, signal?: AbortSignal) =>
-    call("chats.subagent", { id: sessionId }, { partId }, signal) as Promise<ChatPart | null>;
+  const getSubagentTranscript = (sessionId: string, partId: string, messageId?: string, signal?: AbortSignal) =>
+    call("chats.subagent", { id: sessionId }, { partId, messageId }, signal) as Promise<ChatPart | null>;
 
   const listProjectSwarms = (projectId: string, signal?: AbortSignal) =>
     call("swarms.list", { id: projectId }, null, signal).then((r) => r.swarms);

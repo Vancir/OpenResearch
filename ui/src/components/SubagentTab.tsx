@@ -7,6 +7,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { agentTranscript, ownTranscript } from "../chatRendering";
 
 import { SubagentTranscript } from "./chat/SubagentTranscript";
+import { findPartById } from "./chat/ToolRows";
 import type { TabOpenIntent } from "../tabPreview";
 import { ChatImageScope } from "./Md";
 import { TabBody } from "./layout/TabBody";
@@ -55,13 +56,18 @@ export function SubagentTab({
     intent: TabOpenIntent,
   ) => void;
 }) {
-  const { getChatMessagesQuery, getSubagentTranscriptQuery } = useWorkspace().queries;
+  const { getFullChatMessagesQuery, getSubagentTranscriptQuery } = useWorkspace().queries;
 
-  const query = useQuery(getChatMessagesQuery(sessionId));
+  const query = useQuery(getFullChatMessagesQuery(sessionId));
   const messages = useMemo(() => query.data?.messages ?? (query.isError ? [] : null), [query.data?.messages, query.isError]);
-  const selectedSpawn = agentTranscript(messages ?? [], spawnPartId);
-  const nativeTranscript = useQuery(getSubagentTranscriptQuery(sessionId, spawnPartId, ownTranscript(selectedSpawn)));
-  const loading = messages === null || nativeTranscript.isPending;
+  const selectedSpawn = useMemo(() => agentTranscript(messages ?? [], spawnPartId), [messages, spawnPartId]);
+  const messageId = useMemo(() => messages?.find((message) => findPartById(message.parts, spawnPartId))?.id, [messages, spawnPartId]);
+  const transcript = ownTranscript(selectedSpawn);
+  const nativeTranscript = useQuery({
+    ...getSubagentTranscriptQuery(sessionId, spawnPartId, transcript, messageId),
+    enabled: messages !== null && (!selectedSpawn || Boolean(transcript.native || transcript.opencode)),
+  });
+  const loading = messages === null || nativeTranscript.isLoading;
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const innerRef = useRef<HTMLDivElement | null>(null);
   const stickToBottom = useRef(true);

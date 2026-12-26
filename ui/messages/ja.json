@@ -1306,6 +1306,7 @@
   "chat_recheck_setup": "設定を再確認してください。",
   "chat_pasted_image": "貼り付けた画像",
   "chat_type_custom_answer": "回答を入力…",
+  "chat_load_earlier": "以前のメッセージを読み込む",
   "chat_delivered": "配信済み",
   "chat_delivery_unconfirmed": "配信未確認",
   "chat_sends_after_compacting": "圧縮後に送信…",

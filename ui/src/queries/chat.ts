@@ -27,8 +27,9 @@ export function createChatQueries(
     queryFn: ({ signal, client, queryKey }) => readLiveSnapshot(client, queryKey, async (): Promise<api.ChatSession[]> => {
       const rows = await api.listChatSessions(projectId, signal);
       const previous = client.getQueryData<api.ChatSession[]>(queryKey);
+      const usage = previous && new Map(previous.map((row) => [row.id, row.contextUsage]));
       return rows.filter((row) => !deletedSessionIds.has(row.id)).map((row) => ({
-        ...row, contextUsage: row.contextUsage ?? previous?.find((old) => old.id === row.id)?.contextUsage,
+        ...row, contextUsage: row.contextUsage ?? usage?.get(row.id),
       }));
     }, (incoming, current, changed) => {
       const summaries = new Map(incoming.map((row) => [row.id, row.awaitingInput]));
@@ -72,41 +73,79 @@ export function createChatQueries(
     });
   };
 
-  const getChatMessagesQuery = (sessionId: string) =>
-    queryOptions({
-      queryKey: workspaceKey("getChatMessages", sessionId),
-      queryFn: async ({ signal, client, queryKey }) => {
-        const before = client.getQueryData<Awaited<ReturnType<typeof api.getChatMessages>>>(queryKey);
-        const data = await readLiveSnapshot(client, queryKey, () => api.getChatMessages(sessionId, signal), (incoming, current, changed) => {
+  type History = Awaited<ReturnType<typeof api.getChatMessages>>;
+
+  const getChatMessagesQuery = (sessionId: string, mode?: "full" | "expand" | { before: string }) => {
+    let nextPage = typeof mode === "object" ? mode : undefined;
+    return queryOptions({
+      queryKey: workspaceKey("getChatMessages", sessionId, ...(mode === "full" ? ["full"] : [])),
+      queryFn: async ({ signal, client, queryKey }): Promise<History> => {
+        const before = client.getQueryData<History>(queryKey);
+        const earlier = nextPage;
+        nextPage = undefined;
+        const read = async () => {
+          if (earlier && before?.hasEarlier && before.messages[0]?.id === earlier.before) {
+            const page = await api.getChatMessages(sessionId, signal, earlier);
+            if (page.pageBefore !== earlier.before) return page;
+            const latest = client.getQueryData<History>(queryKey) ?? before;
+            const known = new Set(latest.messages.map((row) => row.id));
+            return { ...latest, hasEarlier: page.hasEarlier, messages: [...page.messages.filter((row) => !known.has(row.id)), ...latest.messages] };
+          }
+          if (mode === "full" || mode === "expand" || (before && !before.hasEarlier)) {
+            return api.getChatMessages(sessionId, signal);
+          }
+          return api.getChatMessages(sessionId, signal, { from: before?.messages[0]?.id });
+        };
+        const data = await readLiveSnapshot(client, queryKey, read, (incoming, current, changed) => {
           if (!current) return incoming;
           const messageIds = new Set([...changed].filter((id) => id.startsWith("message:")).map((id) => id.slice(8)));
           return {
+            ...incoming,
             messages: mergeLiveList(incoming.messages, current.messages, messageIds, false),
             queued: changed.has("queued") ? current.queued : incoming.queued,
             activeLeafId: changed.has("branch") || messageIds.size ? current.activeLeafId : incoming.activeLeafId,
           };
         });
         signal.throwIfAborted();
-        const current = client.getQueryData<Awaited<ReturnType<typeof api.getChatMessages>>>(queryKey);
-        const newUser = before !== undefined && data.messages.some((message) => message.role === "user" && !before.messages.some((old) => old.id === message.id));
-        const optimistic = current?.messages.filter((message) =>
-          message.id.startsWith(LOCAL_PREFIX) && (!newUser || outlastsNewMessage(message))) ?? [];
+        const current = client.getQueryData<History>(queryKey);
+        const local = current?.messages.filter((message) => message.id.startsWith(LOCAL_PREFIX)) ?? [];
+        const previous = before && local.length ? new Set(before.messages.map((message) => message.id)) : null;
+        const start = previous && before?.hasEarlier ? data.messages.findIndex((row) => row.id === before.messages[0]?.id) : 0;
+        const newUser = previous && data.messages.some((message, i) => i >= start && message.role === "user" && !previous.has(message.id));
+        const optimistic = newUser ? local.filter(outlastsNewMessage) : local;
         const localLeaf = optimistic.some((message) => message.id === current?.activeLeafId);
         return {
           ...data,
-          messages: [...data.messages, ...optimistic.filter((message) => !data.messages.some((row) => row.id === message.id))],
-          activeLeafId: current && (localLeaf || (!current.activeLeafId?.startsWith("local-") && current.activeLeafId !== before?.activeLeafId)) ? current.activeLeafId : data.activeLeafId,
+          messages: optimistic.length ? [...data.messages, ...optimistic.filter((message) => !data.messages.some((row) => row.id === message.id))] : data.messages,
+          activeLeafId: current && (localLeaf || (!current.activeLeafId?.startsWith(LOCAL_PREFIX) && current.activeLeafId !== before?.activeLeafId)) ? current.activeLeafId : data.activeLeafId,
         };
       },
       staleTime: Infinity,
-      refetchOnMount: (query) => (Date.now() - query.state.dataUpdatedAt > 2_000 ? "always" : false),
+      refetchOnMount: (query) => (query.state.isInvalidated || Date.now() - query.state.dataUpdatedAt > 2_000 ? "always" : false),
       refetchOnWindowFocus: "always",
     });
+  };
 
-  const getSubagentTranscriptQuery = (sessionId: string, spawnPartId: string, { native, opencode }: ReturnType<typeof ownTranscript>) =>
+  const getFullChatMessagesQuery = (sessionId: string) => getChatMessagesQuery(sessionId, "full");
+
+  async function loadEarlierMessages(sessionId: string, all = false) {
+    const options = getChatMessagesQuery(sessionId);
+    const { queryClient } = client;
+    if (queryClient.isFetching({ queryKey: options.queryKey, exact: true })) {
+      await queryClient.fetchQuery({ ...options, staleTime: 0 });
+    }
+    const current = queryClient.getQueryData(options.queryKey);
+    if (!current?.hasEarlier || deletedSessionIds.has(sessionId)) return current;
+    return queryClient.fetchQuery({
+      ...getChatMessagesQuery(sessionId, all ? "expand" : { before: current.messages[0].id }),
+      staleTime: 0,
+    });
+  }
+
+  const getSubagentTranscriptQuery = (sessionId: string, spawnPartId: string, { native, opencode }: ReturnType<typeof ownTranscript>, messageId?: string) =>
     queryOptions({
-      queryKey: workspaceKey("getSubagentTranscript", sessionId, spawnPartId, native, opencode),
-      queryFn: ({ signal }) => api.getSubagentTranscript(sessionId, spawnPartId, signal),
+      queryKey: workspaceKey("getSubagentTranscript", sessionId, spawnPartId, native, opencode, messageId),
+      queryFn: ({ signal }) => api.getSubagentTranscript(sessionId, spawnPartId, messageId, signal),
       refetchInterval: (query) => query.state.data?.state?.status === "running" ? 1500 : false,
       refetchIntervalInBackground: true,
       refetchOnMount: "always",
@@ -222,6 +261,8 @@ export function createChatQueries(
     listAllChatSessionsQuery,
     chatSearchQuery,
     getChatMessagesQuery,
+    getFullChatMessagesQuery,
+    loadEarlierMessages,
     getSubagentTranscriptQuery,
     refreshChatMessages,
     readSidebarChatPage,

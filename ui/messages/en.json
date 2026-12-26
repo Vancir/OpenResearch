@@ -1306,6 +1306,7 @@
   "chat_recheck_setup": "Re-check its setup.",
   "chat_pasted_image": "Pasted image",
   "chat_type_custom_answer": "Type a custom answer…",
+  "chat_load_earlier": "Load earlier messages",
   "chat_delivered": "Delivered",
   "chat_delivery_unconfirmed": "Delivery unconfirmed",
   "chat_sends_after_compacting": "Sends after compacting…",

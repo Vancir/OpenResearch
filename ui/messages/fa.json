@@ -1300,6 +1300,7 @@
   "chat_recheck_setup": "راه‌اندازی آن را دوباره بررسی کنید.",
   "chat_pasted_image": "تصویر جای‌گذاری‌شده",
   "chat_type_custom_answer": "پاسخ دلخواه را بنویسید…",
+  "chat_load_earlier": "بارگیری پیام‌های قبلی",
   "chat_delivered": "تحویل شد",
   "chat_delivery_unconfirmed": "تحویل تأیید نشده",
   "chat_sends_after_compacting": "پس از فشرده‌سازی ارسال می‌شود…",

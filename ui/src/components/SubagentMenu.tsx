@@ -20,12 +20,12 @@ import { cn } from "./ui/cn";
 
 const STATUS_ORDER: Record<DelegateStatus, number> = { asking: 0, approval: 0, running: 1, failed: 2, stopped: 2, finished: 3 };
 
-type NativeSubagent = { partId: string; label: string; state: string | undefined; startedAt: number; transcript: ReturnType<typeof ownTranscript> };
+type NativeSubagent = { messageId: string; partId: string; label: string; state: string | undefined; startedAt: number; transcript: ReturnType<typeof ownTranscript> };
 
 function nativeSubagents(messages: ChatMessage[]): NativeSubagent[] {
   const threads = new Set<string>();
   const found: NativeSubagent[] = [];
-  const visit = (part: ChatPart, startedAt: number) => {
+  const visit = (part: ChatPart, message: ChatMessage) => {
     if (isSpawnPart(part)) {
       const { agentThreadIds, tool } = part.state?.input ?? {};
       const ids = Array.isArray(agentThreadIds) ? agentThreadIds.filter((id: unknown): id is string => typeof id === "string") : [];
@@ -33,12 +33,12 @@ function nativeSubagents(messages: ChatMessage[]): NativeSubagent[] {
       for (const id of ids) threads.add(id);
       if (!known) {
         const agent = agentTranscript(messages, part.id) ?? part;
-        found.push({ partId: part.id, label: spawnRowTitle(part), state: agent.state?.status, startedAt, transcript: ownTranscript(part) });
+        found.push({ messageId: message.id, partId: part.id, label: spawnRowTitle(part), state: agent.state?.status, startedAt: message.createdAt, transcript: ownTranscript(part) });
       }
     }
-    for (const child of part.children ?? []) visit(child, startedAt);
+    for (const child of part.children ?? []) visit(child, message);
   };
-  for (const message of messages) for (const part of message.parts) visit(part, message.createdAt);
+  for (const message of messages) for (const part of message.parts) visit(part, message);
   return found;
 }
 
@@ -51,17 +51,17 @@ export function SubagentMenu({ sessionId, sessions, onOpenChat, onOpenSubagent }
   onOpenSubagent: (sessionId: string, spawnPartId: string, label: string) => void;
 }) {
   const { portalContainer } = useContext(WorkspaceDomContext);
-  const { getChatMessagesQuery, getSubagentTranscriptQuery } = useWorkspace().queries;
+  const { getFullChatMessagesQuery, getSubagentTranscriptQuery } = useWorkspace().queries;
   const modelName = useModelName();
 
   const chats = sessions.filter((session) => mainChatId(sessions, session.id) === sessionId);
   const transcripts = useQueries({
-    queries: chats.map((chat) => ({ ...getChatMessagesQuery(chat.id), refetchOnMount: true, select: selectNativeSubagents })),
+    queries: chats.map((chat) => ({ ...getFullChatMessagesQuery(chat.id), refetchOnMount: true, select: selectNativeSubagents })),
   });
   const native = chats.flatMap((chat, index) => (transcripts[index]?.data ?? []).map((agent) => ({ chat, agent })));
   const snapshots = useQueries({
     queries: native.map(({ chat, agent }) => ({
-      ...getSubagentTranscriptQuery(chat.id, agent.partId, agent.transcript),
+      ...getSubagentTranscriptQuery(chat.id, agent.partId, agent.transcript, agent.messageId),
       enabled: agent.state !== "error" && Boolean(agent.transcript.native || agent.transcript.opencode),
     })),
   });
