@@ -1636,6 +1636,8 @@ pub struct ChatMessages {
     active_leaf_id: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     has_earlier: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    branch_only: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     page_before: Option<String>,
 }
@@ -1643,6 +1645,8 @@ pub struct ChatMessages {
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MessagesQuery {
+    #[serde(default)]
+    compact: bool,
     before: Option<String>,
     from: Option<String>,
 }
@@ -1702,22 +1706,29 @@ impl ChatMessages {
         // can only leave the leaf *ahead* of the list, which the client falls back on
         // safely — the other order hides a reply that is already in the list.
         let mut queued = state.chat.queued_items(&id);
-        let (messages, has_earlier, page_before) = loop {
+        let (messages, has_earlier, branch_only, page_before, snapshot_leaf) = loop {
             let result = if let Some(query) = &query {
                 let page = turns::db::message_window(
                     &Store::open()?,
                     &id,
                     query.before.as_deref(),
                     query.from.as_deref(),
+                    query.compact,
                 )?;
                 let messages = page
                     .messages
                     .iter()
                     .map(turns::transcript::stored_to_wire)
                     .collect();
-                (messages, page.has_earlier, page.page_before)
+                (
+                    messages,
+                    page.has_earlier,
+                    page.branch_only,
+                    page.page_before,
+                    Some(page.active_leaf_id),
+                )
             } else {
-                (crate::list_messages(&id)?, false, None)
+                (crate::list_messages(&id)?, false, false, None, None)
             };
             let still_queued = state.chat.queued_items(&id);
             if still_queued == queued {
@@ -1731,8 +1742,9 @@ impl ChatMessages {
         Ok(ChatMessages {
             messages,
             queued,
-            active_leaf_id: session.active_leaf_id,
+            active_leaf_id: snapshot_leaf.unwrap_or(session.active_leaf_id),
             has_earlier,
+            branch_only,
             page_before,
         })
     }
