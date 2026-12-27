@@ -71,34 +71,61 @@ async function prepare(size,total,distance,after,replica){
  assert.equal(upload.status,200)
  const {fileName}=await upload.json()
  const shells=total-2
+ const width=size==='thin'?8:15000
 
  let n=0
  async function append(count){
   for(let i=0;i<count;i++){
-   await orx.api(path+'/shell',{command:"printf '%015000d' "+n})
+   await orx.api(path+'/shell',{command:"printf '%0"+width+"d' "+n})
    n++
    if(n%32===0||n===shells)report({step:replica*shells+n})
   }
  }
  await append(shells-distance)
- const head=(await orx.api(path+'/messages')).messages[0].id
+ const head=distance?null:(await orx.api(path+'/messages')).messages[0].id
+ const offset=statSync(orx.agentLog,{throwIfNoEntry:false})?.size??0
  agent.script('Initial trial.',[{say:'Confirmed checkpoint.'}])
  if(distance)await orx.api(path+'/message',{text:'Initial trial.'})
  else await orx.api(path+'/fork',{messageId:head,text:'Initial trial.'})
  const {activeLeafId:confirmed,harness,nativeConfiguration}=await idle(path)
  assert(harness.startsWith('acp:')&&nativeConfiguration.sessionId)
+ const protocol=since(orx.agentLog,offset).filter(s=>s.includes('session/prompt')||s.includes('session/update'))
+  .map(s=>JSON.parse(s.slice(s.indexOf('{')))).filter(m=>m.params.sessionId===nativeConfiguration.sessionId)
+ const prompts=protocol.filter(m=>m.method==='session/prompt').map(m=>m.params.prompt.map(p=>p.text??'').join('\n'))
+ const response=protocol.filter(m=>m.params.update?.sessionUpdate==='agent_message_chunk').map(m=>m.params.update.content?.text??'').join('')
+ const input=prompts[0]??''
+ const commands=input.match(/<command cwd=/g)?.length??0
+ console.log('INPUT',JSON.stringify({size,replica,confirmed,prompts:prompts.length,commands,bytes:Buffer.byteLength(input),gotText:input.includes('Initial trial.'),gotReply:response==='Confirmed checkpoint.'}))
+ let digest
+ async function verify(stage,expected){
+  const {messages}=await orx.api(path+'/messages')
+  const checkpoint=messages[total-distance-1]
+  const body=JSON.stringify(checkpoint?.parts??[])
+  const stored=body.includes('Confirmed checkpoint.')
+  console.log('CHECK',JSON.stringify({size,replica,stage,count:messages.length,confirmed,stored,digest:hash(body),types:checkpoint?.parts.map(p=>p.type)}))
+  assert.equal(messages.length,expected)
+  assert.equal(checkpoint.id,confirmed)
+  assert.equal(checkpoint.role,'assistant')
+  assert(stored,'missing checkpoint at '+stage)
+  digest??=hash(body)
+  assert.equal(hash(body),digest)
+  return messages
+ }
+ await verify('first',total-distance)
+ assert.equal(prompts.length,1)
+ assert(input.includes('Initial trial.'))
+ assert.equal(response,'Confirmed checkpoint.')
+ if(distance)assert.equal(commands,shells-distance)
  await append(distance-after)
+ if(distance>after)await verify('appended',total-after)
  await orx.api(path,{harness:'codex'},'PATCH')
+ await verify('switched',total-after+1)
  await append(after)
+ if(after)await verify('appended',total+1)
  agent.script('Review image.',[{say:'Codex checkpoint.'}])
  await orx.api(path+'/message',{text:'Review image.',attachments:[{fileName,displayName:'curve.png'}]})
  await idle(path)
- const {messages}=await orx.api(path+'/messages')
- assert.equal(messages.length,total+3)
- assert.equal(messages[total-distance-1].id,confirmed)
- const checkpoint=messages[total-distance-1]
- assert.equal(checkpoint.role,'assistant')
- assert(JSON.stringify(checkpoint.parts).includes('Confirmed checkpoint.'))
+ const messages=await verify('replied',total+3)
  const outbound=messages[total-after]
  assert(JSON.stringify(outbound.parts).includes('provider_switch'))
  for(let i=total-distance;i<messages.length;i++)assert.equal(messages[i].parentId,messages[i-1].id)
@@ -206,6 +233,9 @@ try{
  project=await orx.createProject('switching')
  const writer=await create()
  await compare(writer,'short',16,0)
+ const thin=small?82:4096
+ report({phase:'treethin',step:0,of:thin-2,unit:'messages'})
+ await prepare('thin',thin,64,0,0)
  if(!small)await compare(writer,0,4096,0)
  for(const distance of small?[2,64]:[64,2048]){
   const total=small?distance+18:4096

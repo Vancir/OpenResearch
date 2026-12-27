@@ -1,0 +1,6 @@
+diff --git a/crates/keep/src/lib.rs b/crates/keep/src/lib.rs
+index 44bdc70a..1ac921f5 100644
+--- a/crates/keep/src/lib.rs
++++ b/crates/keep/src/lib.rs
+@@ -861,0 +862 @@ impl AsyncWrite for KeptStdin {
++        let buf = &buf[..buf.len().min(wire::MAX_FRAME - 1)];

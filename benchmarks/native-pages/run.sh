@@ -22,6 +22,7 @@ cp -a "$cache/src/ui/node_modules" ui/
 cp -a "$cache/src/e2e/node_modules" e2e/
 cp -a "$cache/src/ui/project.inlang/cache" ui/project.inlang/
 printf '%s\n' '::orx:: {"phase":"build","step":0,"of":2,"unit":"builds"}'
+git apply --unidiff-zero benchmarks/native-pages/frames.patch
 for key in next current; do
   if [ "$key" = current ]; then
     git apply --unidiff-zero --reverse benchmarks/native-pages/current.patch
