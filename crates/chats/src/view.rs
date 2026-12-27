@@ -142,6 +142,7 @@ pub struct ChatSessionView {
     pub paused: bool,
     #[schemars(with = "Option<ContextUsage>")]
     pub context_usage: Option<Value>,
+    pub compact_threshold: Option<i64>,
     #[schemars(schema_with = "nullable::<String>")]
     pub active_leaf_id: Option<String>,
     #[schemars(schema_with = "nullable::<String>")]

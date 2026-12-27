@@ -7913,6 +7913,13 @@
             }
           ]
         },
+        "compactThreshold": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
         "activeLeafId": {
           "type": [
             "string",
@@ -18791,6 +18798,13 @@
             }
           ]
         },
+        "compactThreshold": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
         "activeLeafId": {
           "type": [
             "string",
@@ -22427,6 +22441,14 @@
             "string",
             "null"
           ],
+          "default": null
+        },
+        "compactThreshold": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64",
           "default": null
         },
         "autonomy": true,

@@ -96,12 +96,13 @@ async function approval(turn: Turn, line: string) {
 
 function finish(turn: Turn, status: 'completed' | 'interrupted') {
   if (active === turn) active = undefined
+  const usage = { inputTokens: Number(process.env.ORX_E2E_CODEX_INPUT_TOKENS ?? 1200), outputTokens: 300, cachedInputTokens: 0, reasoningOutputTokens: 40 }
   notify('thread/tokenUsage/updated', {
     threadId: turn.threadId,
     turnId: turn.id,
     tokenUsage: {
-      total: { inputTokens: 1200, outputTokens: 300, cachedInputTokens: 0, reasoningOutputTokens: 40 },
-      last: { inputTokens: 1200, outputTokens: 300, cachedInputTokens: 0, reasoningOutputTokens: 40 },
+      total: usage,
+      last: usage,
       modelContextWindow: 200000,
     },
   })

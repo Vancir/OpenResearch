@@ -476,6 +476,7 @@ fn side_chat_session(store: &Store, parent: &StoredChatSession) -> Result<Stored
         plan_reset_pending: false,
         reasoning_level: parent.reasoning_level.clone(),
         archived: false,
+        compact_threshold: None,
         context_usage_json: None,
         bootstrap_context,
         goal: None,

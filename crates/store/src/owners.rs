@@ -24,6 +24,7 @@ pub struct StoredChatSession {
     pub plan_reset_pending: bool,
     pub reasoning_level: Option<String>,
     pub archived: bool,
+    pub compact_threshold: Option<i64>,
     pub context_usage_json: Option<serde_json::Value>,
     pub bootstrap_context: Option<String>,
     pub goal: Option<String>,

@@ -1504,6 +1504,7 @@ export function ChatPanel({
   }, [embedded, viewedSessionId, workspace.unread]);
 
   const contextUsage = openSession?.contextUsage;
+  const compactThreshold = openSession?.compactThreshold ?? null;
   const cacheWarmUntil = (contextUsage?.usedTokens ?? 0) >= COLD_COMPACT_MIN_TOKENS
     && contextUsage?.cacheTtlSecs && contextUsage.cacheWarmedAt
     ? contextUsage.cacheWarmedAt + contextUsage.cacheTtlSecs * 1000
@@ -2610,7 +2611,8 @@ export function ChatPanel({
   const asking = askingNative || askingSwarm;
   const composerKey = questions.key ?? activeSwarmDraftKey ?? stashKey;
   const composerText = askingNative ? questions.answer.draft : askingSwarm ? activeSwarmDraft.draft : draft;
-  const autoCompactOffered = cacheCold && !busy && !asking && !bashMode && !!activeHarness?.supportsCompaction;
+  const compactDue = compactThreshold === null ? cacheCold : (contextUsage?.usedTokens ?? 0) >= compactThreshold;
+  const autoCompactOffered = compactDue && !busy && !asking && !bashMode && !!activeHarness?.supportsCompaction;
   const showQuestion = questions.show;
   const searchedPartId = focusedMessage?.sessionId === activeId ? focusedMessage.partId : undefined;
   useEffect(() => {
@@ -3812,7 +3814,7 @@ export function ChatPanel({
                     }}
                   />
                   {autoCompactOffered && (
-                    <Tooltip interactive content={fullContext ? m.chat_full_context_tooltip() : m.chat_auto_compact_tooltip()}>
+                    <Tooltip interactive content={fullContext ? m.chat_full_context_tooltip() : compactThreshold === null ? m.chat_auto_compact_tooltip() : m.chat_threshold_tooltip()}>
                       <Button
                         type="button"
                         role="switch"
@@ -4142,6 +4144,11 @@ export function ChatPanel({
                   profile={composerSelection?.profile}
                   sessionId={openSession?.id ?? null}
                   remote={runtime.kind === "ssh"}
+                  threshold={compactThreshold}
+                  onThresholdChange={activeHarness?.supportsCompaction && openSession ? async (tokens) => {
+                    await patchSession(openSession, { compactThreshold: tokens });
+                    setFullContextSessionId(null);
+                  } : undefined}
                   onCompact={activeHarness?.supportsCompaction && openSession ? () => void compactSession() : undefined}
                 />
               </div>

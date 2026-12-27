@@ -136,6 +136,7 @@ impl ChatsDb<'_> {
                 c::plan_mode.eq(s.plan_mode),
                 c::reasoning_level.eq(&s.reasoning_level),
                 c::archived.eq(s.archived),
+                c::compact_threshold.eq(s.compact_threshold),
                 c::created_at.eq(s.created_at),
                 c::updated_at.eq(s.updated_at),
                 c::side_parent_session_id.eq(&s.side_parent_session_id),
@@ -703,6 +704,10 @@ impl ChatsDb<'_> {
                 .order(s::created_at)
                 .select(ChatRow::as_select()),
         )
+    }
+
+    pub fn set_compact_threshold(self, id: &str, threshold: Option<i64>) -> Result<()> {
+        self.update_chat_session(id, schema::chat_sessions::compact_threshold.eq(threshold))
     }
 
     pub fn set_chat_session_goal(self, id: &str, goal: Option<&str>) -> Result<()> {

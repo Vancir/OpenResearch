@@ -544,19 +544,24 @@ impl Turns {
             .context_usage_json
             .as_ref()
             .and_then(|json| ContextUsage::deserialize(json).ok())?;
-        let crowded = flag_wake
-            && usage
-                .context_window
-                .filter(|window| *window > 0)
-                .is_some_and(|window| {
-                    usage.used_tokens as f64 >= WAKE_COMPACT_SHARE * window as f64
-                });
-        let cold = usage.used_tokens >= COLD_COMPACT_MIN_TOKENS
-            && usage
-                .cache_warmed_at
-                .zip(usage.cache_ttl_secs)
-                .is_some_and(|(at, ttl)| at + ttl as i64 * 1000 <= now_ms());
-        if !crowded && !cold {
+        let due = if let Some(threshold) = session.compact_threshold {
+            usage.used_tokens >= threshold as u64
+        } else {
+            let crowded = flag_wake
+                && usage
+                    .context_window
+                    .filter(|window| *window > 0)
+                    .is_some_and(|window| {
+                        usage.used_tokens as f64 >= WAKE_COMPACT_SHARE * window as f64
+                    });
+            let cold = usage.used_tokens >= COLD_COMPACT_MIN_TOKENS
+                && usage
+                    .cache_warmed_at
+                    .zip(usage.cache_ttl_secs)
+                    .is_some_and(|(at, ttl)| at + ttl as i64 * 1000 <= now_ms());
+            crowded || cold
+        };
+        if !due {
             return None;
         }
         let supported = sink::session_harness(self.owners.chats, &session.harness, session_id)

@@ -4,12 +4,12 @@ import { Popover } from "@base-ui/react/popover";
 import { DirectionProvider } from "@base-ui/react/direction-provider";
 import { fmtTokens, type HarnessId } from "../api";
 import type { ContextUsage } from "../api.gen";
-import { ltr } from "../i18n";
+import { fmtNumber, ltr } from "../i18n";
 import { m } from "../paraglide/messages.js";
 import { getLocale } from "../paraglide/runtime.js";
 import { useWorkspace } from "../workspace";
 import { WorkspaceDomContext } from "../WorkspaceDom";
-import { Button } from "./ui";
+import { Button, Input, SEGMENTED_CLASS_NAME } from "./ui";
 import { cn } from "./ui/cn";
 import { fmtEstimate, fmtMoney, fmtPercent, leftTone, lowestWindow, LOW_PERCENT, PLAN_GRID, PlanRows, Ring, UsageGauge, usePlanAgent, useUpdateAgent } from "./Usage";
 
@@ -21,7 +21,61 @@ function contextTone(percent: number) {
 
 const RUNNING_REFETCH_MS = 10_000;
 
-export function UsageMenu({ usage, busy, harness, profile, sessionId, remote, onCompact }: {
+type ThresholdProps = {
+  threshold: number | null;
+  onThresholdChange: (tokens: number | null) => Promise<void>;
+};
+
+function CompactThreshold({ threshold, onThresholdChange }: ThresholdProps) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const value = draft ?? (threshold === null ? "" : String(threshold / 1000));
+  const tokens = Number(value) * 1000;
+  const valid = /^\d+$/.test(value) && Number.isSafeInteger(tokens) && tokens > 0;
+  const save = async (next: number | null) => {
+    setSaving(true);
+    setError(null);
+    try {
+      await onThresholdChange(next);
+      setDraft(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return <section className="grid gap-2">
+    <div className="flex items-center justify-between gap-2">
+      <span className="font-medium text-text">{m.usage_compact_threshold()}</span>
+      <Button size="compact" variant="ghost" active={threshold === null} aria-pressed={threshold === null}
+        disabled={saving} onClick={() => void save(null)}>{m.usage_compact_default()}</Button>
+    </div>
+    <div role="group" aria-label={m.usage_compact_threshold()} className={cn(SEGMENTED_CLASS_NAME, "[&_button]:flex-1")}>
+      {[128, 256, 400].map((k) => <Button key={k} size="compact" variant="ghost" disabled={saving}
+        active={threshold === k * 1000} aria-pressed={threshold === k * 1000}
+        onClick={() => void save(k * 1000)}>{ltr(`${fmtNumber(k)}K`)}</Button>)}
+    </div>
+    <form className="flex items-end gap-2" onSubmit={(event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (valid && !saving && tokens !== threshold) void save(tokens);
+    }}>
+      <label className="grid min-w-0 flex-1 gap-1 text-xs text-subtext">
+        {m.usage_compact_custom()}
+        <Input inputMode="numeric" dir="ltr" value={value} disabled={saving} aria-invalid={draft !== null && !valid}
+          onChange={(event) => { setDraft(event.target.value); setError(null); }} />
+      </label>
+      <Button type="submit" disabled={saving || !valid || tokens === threshold}>{m.common_save()}</Button>
+    </form>
+    {draft !== null && !valid && <div role="alert" className="text-xs text-accent-red">{m.usage_compact_invalid()}</div>}
+    {error && <div role="alert" className="text-xs text-accent-red">{error}</div>}
+    <span className="text-xs text-subtext">{m.usage_compact_explanation()}</span>
+  </section>;
+}
+
+export function UsageMenu({ usage, busy, harness, profile, sessionId, remote, onCompact, threshold, onThresholdChange }: {
   usage?: ContextUsage;
   busy: boolean;
   harness: HarnessId | undefined;
@@ -29,6 +83,8 @@ export function UsageMenu({ usage, busy, harness, profile, sessionId, remote, on
   sessionId: string | null;
   remote: boolean;
   onCompact?: () => void;
+  threshold: number | null;
+  onThresholdChange?: ThresholdProps["onThresholdChange"];
 }) {
   const { portalContainer } = useContext(WorkspaceDomContext);
   const [open, setOpen] = useState(false);
@@ -53,13 +109,14 @@ export function UsageMenu({ usage, busy, harness, profile, sessionId, remote, on
   const billed = report?.plans && !plan ? report.chat?.agent.filter((spent) => spent.micros > 0) ?? [] : [];
   const cost = billed.length > 0 ? billed.map((spent) => fmtMoney(spent.micros, spent.currency)).join(" + ") : null;
   const compute = report?.chat?.compute?.runs ? report.chat.compute : null;
-  if (used <= 0 && !plan && !cost && !compute) return null;
+  if (used <= 0 && !plan && !cost && !compute && threshold === null) return null;
 
   const low = plan && lowestWindow(plan);
   const after = low && low.remainingPercent <= LOW_PERCENT
     ? { text: m.usage_percent_left({ percent: fmtPercent(low.remainingPercent) }), tone: leftTone(low.remainingPercent).text }
     : cost ? { text: cost, tone: "" } : null;
-  const compactAt = contextWindow && usage?.compactAt && usage.compactAt < contextWindow ? usage.compactAt : null;
+  const limit = Math.min(threshold ?? Infinity, usage?.compactAt ?? Infinity);
+  const compactAt = limit > 0 && limit < (contextWindow ?? Infinity) ? limit : null;
   const plural = (count: number) => new Intl.PluralRules(getLocale()).select(count) === "one";
   const runs = compute && (plural(compute.runs) ? m.usage_chat_compute_one : m.usage_chat_compute_other)({ count: compute.runs });
   const estimate = compute && compute.costMicros > 0 ? fmtEstimate(compute.costMicros, compute.currency) : null;
@@ -95,6 +152,7 @@ export function UsageMenu({ usage, busy, harness, profile, sessionId, remote, on
         {onCompact && <Button size="small" onClick={() => { setOpen(false); onCompact(); }}>{m.usage_compact()}</Button>}
       </div>}
     </section>,
+    onThresholdChange && <CompactThreshold key={sessionId} threshold={threshold} onThresholdChange={onThresholdChange} />,
     plan && <section key="plan" className={PLAN_GRID}>
       <PlanRows plan={plan} agent={planAgent(plan)} first onUpdate={updateAgent(plan)} />
     </section>,

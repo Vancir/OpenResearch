@@ -1012,6 +1012,7 @@ impl Command for CreateChatSession {
             plan_reset_pending: false,
             reasoning_level: nonempty(req.reasoning_level),
             archived: false,
+            compact_threshold: None,
             context_usage_json: None,
             bootstrap_context: None,
             goal: None,
@@ -1249,10 +1250,10 @@ pub struct UpdateChatSessionReq {
     agent: Option<account::StoredAgentSelection>,
     #[schemars(with = "Option<String>")]
     harness: Option<agents::Harness>,
-    #[serde(default, deserialize_with = "present_nullable_string")]
+    #[serde(default, deserialize_with = "present_nullable")]
     #[schemars(with = "Option<String>")]
     profile: Option<Option<String>>,
-    #[serde(default, deserialize_with = "present_nullable_string")]
+    #[serde(default, deserialize_with = "present_nullable")]
     #[schemars(with = "Option<String>")]
     model: Option<Option<String>>,
     service_tier: Option<String>,
@@ -1261,9 +1262,12 @@ pub struct UpdateChatSessionReq {
     title: Option<String>,
     plan_mode: Option<bool>,
     permission_mode: Option<String>,
-    #[serde(default, deserialize_with = "present_nullable_string")]
+    #[serde(default, deserialize_with = "present_nullable")]
     #[schemars(with = "Option<String>")]
     goal: Option<Option<String>>,
+    #[serde(default, deserialize_with = "present_nullable")]
+    #[schemars(with = "Option<i64>")]
+    compact_threshold: Option<Option<i64>>,
     #[schemars(with = "Option<Value>")]
     autonomy: Option<serde::de::IgnoredAny>,
     notify_parent: Option<bool>,
@@ -1499,6 +1503,19 @@ impl Command for UpdateChatSession {
                 .chat
                 .set_permission_mode(&id, &permission_mode)
                 .await?
+                .ok_or_else(|| not_found("chat session"))?
+        } else if let Some(threshold) = req.compact_threshold {
+            if threshold.is_some_and(|tokens| tokens <= 0 || tokens % 1000 != 0) {
+                return Err(bad_request(
+                    "Use a positive multiple of 1,000 tokens for auto-compaction",
+                ));
+            }
+            let store = Store::open()?;
+            ChatsDb(&store).set_compact_threshold(&id, threshold)?;
+            state
+                .chat
+                .emit_session(store.get_chat_session(&id)?)
+                .await
                 .ok_or_else(|| not_found("chat session"))?
         } else if let Some(accounts) = req.delegate_accounts {
             check_delegate_accounts(&accounts)?;
@@ -1822,7 +1839,7 @@ impl Command for ChatSubmission {
 pub struct SendChatReq {
     text: String,
     client_turn_id: Option<String>,
-    #[serde(default, deserialize_with = "present_nullable_string")]
+    #[serde(default, deserialize_with = "present_nullable")]
     #[schemars(with = "Option<String>")]
     model: Option<Option<String>>,
     service_tier: Option<String>,
@@ -2204,28 +2221,28 @@ pub async fn submit_chat_message(
 #[serde(rename_all = "camelCase")]
 pub struct RecoverChatReq {
     action: String,
-    #[serde(default, deserialize_with = "present_nullable_string")]
+    #[serde(default, deserialize_with = "present_nullable")]
     #[schemars(with = "Option<String>")]
     model: Option<Option<String>>,
-    #[serde(default, deserialize_with = "present_nullable_string")]
+    #[serde(default, deserialize_with = "present_nullable")]
     #[schemars(with = "Option<String>")]
     service_tier: Option<Option<String>>,
-    #[serde(default, deserialize_with = "present_nullable_string")]
+    #[serde(default, deserialize_with = "present_nullable")]
     #[schemars(with = "Option<String>")]
     permission_mode: Option<Option<String>>,
     plan_mode: Option<bool>,
-    #[serde(default, deserialize_with = "present_nullable_string")]
+    #[serde(default, deserialize_with = "present_nullable")]
     #[schemars(with = "Option<String>")]
     reasoning_level: Option<Option<String>>,
 }
 
-pub fn present_nullable_string<'de, D>(
+fn present_nullable<'de, D, T: Deserialize<'de>>(
     deserializer: D,
-) -> std::result::Result<Option<Option<String>>, D::Error>
+) -> std::result::Result<Option<Option<T>>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
-    Option::<String>::deserialize(deserializer).map(Some)
+    Option::<T>::deserialize(deserializer).map(Some)
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -2404,17 +2421,17 @@ impl Command for SelectChatBranch {
 #[derive(Deserialize, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ResumeChatReq {
-    #[serde(default, deserialize_with = "present_nullable_string")]
+    #[serde(default, deserialize_with = "present_nullable")]
     #[schemars(with = "Option<String>")]
     model: Option<Option<String>>,
-    #[serde(default, deserialize_with = "present_nullable_string")]
+    #[serde(default, deserialize_with = "present_nullable")]
     #[schemars(with = "Option<String>")]
     service_tier: Option<Option<String>>,
-    #[serde(default, deserialize_with = "present_nullable_string")]
+    #[serde(default, deserialize_with = "present_nullable")]
     #[schemars(with = "Option<String>")]
     permission_mode: Option<Option<String>>,
     plan_mode: Option<bool>,
-    #[serde(default, deserialize_with = "present_nullable_string")]
+    #[serde(default, deserialize_with = "present_nullable")]
     #[schemars(with = "Option<String>")]
     reasoning_level: Option<Option<String>>,
 }

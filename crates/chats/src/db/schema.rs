@@ -44,6 +44,7 @@ diesel::table! {
         research_stopped_at -> Nullable<BigInt>,
         research_goal -> Nullable<Text>,
         delegate_accounts -> Nullable<Jsonb>,
+        compact_threshold -> Nullable<BigInt>,
     }
 }
 

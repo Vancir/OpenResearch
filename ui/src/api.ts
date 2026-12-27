@@ -815,6 +815,7 @@ export interface UploadedAttachment {
 
 
 export interface ChatSessionPatch {
+  compactThreshold?: number | null;
   title?: string;
   archived?: boolean;
   notifyParent?: false;
