@@ -615,22 +615,44 @@ fn turn_context(
     Ok(String::new())
 }
 
-pub fn begin_turn<'a>(
+pub struct PreparedContext {
+    workspace: Workspace,
+    version: store::ReadVersion,
+    text: String,
+}
+
+pub fn prepare_context(
     owners: store::Owners,
-    store: &'a Store,
+    store: &Store,
     session: &StoredChatSession,
     turn: &StoredChatTurn,
-) -> Result<(store::Transaction<'a>, String)> {
+) -> Result<PreparedContext> {
     let mut workspace = None;
     let read = store.begin_read()?;
     let version = store.read_version()?;
-    let mut context = turn_context(&mut workspace, owners, store, session, turn)?;
+    let text = turn_context(&mut workspace, owners, store, session, turn)?;
     read.commit()?;
-    let write = store.begin_immediate()?;
-    if store.read_version()? != version {
-        context = turn_context(&mut workspace, owners, store, session, turn)?;
+    Ok(PreparedContext {
+        workspace,
+        version,
+        text,
+    })
+}
+
+impl PreparedContext {
+    pub fn begin_turn<'a>(
+        mut self,
+        owners: store::Owners,
+        store: &'a Store,
+        session: &StoredChatSession,
+        turn: &StoredChatTurn,
+    ) -> Result<(store::Transaction<'a>, String)> {
+        let write = store.begin_immediate()?;
+        if store.read_version()? != self.version {
+            self.text = turn_context(&mut self.workspace, owners, store, session, turn)?;
+        }
+        Ok((write, self.text))
     }
-    Ok((write, context))
 }
 
 pub fn turn_text(

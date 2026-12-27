@@ -2624,6 +2624,7 @@ impl Chats {
             .delegation(session_id)
             .ok()
             .and_then(|delegation| delegation.parent);
+        let prepared = handoff::prepare_context(owners, &store, &session, &turn);
         let Some(launching) = self
             .turns
             .admit(session_id)
@@ -2634,7 +2635,7 @@ impl Chats {
         };
         let guard = launching.reservation();
         let start = {
-            let (tx, context) = handoff::begin_turn(owners, &store, &session, &turn)?;
+            let (tx, context) = prepared?.begin_turn(owners, &store, &session, &turn)?;
             let flags = runs::flags::admit(
                 owners,
                 &store,
