@@ -35,6 +35,8 @@ function steps(token,stream,long=false){
 }
 const marker='async function script(text: string): Promise<Step[]> {'
 replace(marker,steps.toString()+'\n'+marker+'\n  const direct=text.match(/Immediate (single|stream) ([0-9]{4})$/)\n  if(direct)return steps(direct[2],direct[1]==="stream")')
+const write='process.stdout.write(`${line}\\n`)'
+replace(write,write+'\n  if(log && message.params?.update?.content?.text?.startsWith("Witness "))appendFileSync(log,process.pid+" wrote "+Date.now()+" "+message.params.update.content.text.slice(0,12)+"\\n")')
 const say="if ('say' in step) update("
 replace(say,"if ('pace' in step)await new Promise(done=>setTimeout(done,step.pace))\n      "+say)
 writeFileSync(agentFile,code)
@@ -164,11 +166,23 @@ async function measure(page,path,j,kind,loaded,direct,pid,native,long){
  const offset=statSync(orx.agentLog).size,serverOffset=statSync(orx.log).size
  await page.evaluate(observe,{label,answer,long,id:path.slice(route.length)})
  const dispatch=page.waitForRequest(r=>r.method()==='POST'&&new URL(r.url()).pathname===path+'/message')
- const t=clock(),epoch=Date.now()
- if(bg)writeFileSync(bg.out+'.go','')
+ let start,end,beforePress,afterDisplay
  try{
+  if(bg){
+   writeFileSync(bg.out+'.go','')
+   for(let i=0;!existsSync(bg.out+'.active');i++){
+    assert(i<2500,'first background page did not complete '+token)
+    await delay(2)
+   }
+   start=await page.evaluate(()=>performance.timeOrigin+performance.now())
+   beforePress=clock()
+  }
   await Promise.all([dispatch,box.press('Enter')])
   await page.waitForFunction(()=>window.frameTest.finished&&window.frameTest.closed,null,{timeout:20000})
+  if(bg){
+   afterDisplay=clock()
+   end=await page.evaluate(()=>performance.timeOrigin+performance.now())
+  }
  }catch(error){
   const trace=await page.evaluate(()=>{
    const {answer,text,...rest}=window.frameTest
@@ -200,14 +214,26 @@ async function measure(page,path,j,kind,loaded,direct,pid,native,long){
  const output=events.filter(l=>l.startsWith(pid+' → ')&&l.includes('agent_message_chunk'))
  assert.equal(output.length,plan.length)
  const emitted=Number(output[0].split(' ')[2])
- const row={j,kind,loaded,direct,long,length:answer.length,token,received:Number(received),emitted,finalOutput:Number(output.at(-1).split(' ')[2]),...r}
+ const written=events.filter(l=>l.startsWith(pid+' wrote ')&&l.endsWith(' '+label))
+ assert.equal(written.length,1)
+ const wrote=Number(written[0].split(' ')[2])
+ assert(wrote>=emitted)
+ const row={j,kind,loaded,direct,long,length:answer.length,token,received:Number(received),emitted,wrote,finalOutput:Number(output.at(-1).split(' ')[2]),...r}
  if(!local){
   const trace=lines(orx.log,serverOffset)
+  for(const stage of ['kept','line','parsed','notified','queued','dequeued','drained','accepted']){
+   const line=trace.find(s=>s.startsWith('FRAME '+stage+' '+label+' '))
+   if(line)row[stage]=Number(line.split(' ').at(-1))
+  }
+  const order=[row.emitted,row.line,row.parsed,row.notified,row.queued,row.dequeued??row.drained]
+  if(row.dequeued!=null)order.push(row.accepted)
   for(const stage of ['applied','persisted','socket']){
    const line=trace.find(s=>s.startsWith('FRAME '+stage+' '+(stage==='applied'?label:last.id)+' '))
    assert(line,stage+' '+token)
    row[stage]=Number(line.split(' ').at(-1))
   }
+  order.push(row.applied)
+  assert(order.every((v,i)=>Number.isFinite(v)&&(!i||v>=order[i-1])),JSON.stringify(row))
   if(long){
    for(const stage of ['persisted','socket']){
     const matches=trace.filter(s=>s.startsWith('FRAME '+stage+' '+last.id+' ')&&s.split(' ').at(-2)==='49152')
@@ -220,16 +246,18 @@ async function measure(page,path,j,kind,loaded,direct,pid,native,long){
  }
  if(bg){
   await idle(bg.path)
-  const {begin,stop,results}=JSON.parse(readFileSync(bg.out))
-  const start=epoch+(begin-t)/1e6,end=epoch+(stop-t)/1e6
-  assert(start<=r.first&&end>=r.done&&results.length>0)
+  const {begin,stop,pages,verified,results}=JSON.parse(readFileSync(bg.out))
+  const coverage={token,start,enter:r.enter,first:r.first,done:r.done,end,begin,beforePress,afterDisplay,stop,pages,verified}
+  assert(start<=r.first&&end>=r.done&&results.length>0,JSON.stringify(coverage))
+  assert(pages>0&&pages+1===results.length&&verified>stop,JSON.stringify(coverage))
+  assert(start<=r.enter&&begin<=beforePress&&beforePress<afterDisplay&&afterDisplay<=stop,JSON.stringify(coverage))
   for(const [i,p] of results.entries()){
    const index=i%(archive.ids.length/archive.limit)
    assert.equal(p.rows,archive.limit)
    if(!digests.has(index))digests.set(index,p.hash)
    assert.equal(digests.get(index),p.hash)
   }
-  Object.assign(row,{start,end,pages:results.length})
+  Object.assign(row,{start,end,pages,coverage})
  }
  row.visible=r.first-r.enter
  row.script=emitted-row.received

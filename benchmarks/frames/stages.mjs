@@ -27,3 +27,32 @@ const start='    let prior = recent'
 inject('crates/orx/src/commands/up/event_socket.rs',start,`    ${record('socket')}
 ${start}`)
 inject('e2e/src/orx.ts',"realpathSync(mkdtempSync('/tmp/orx-e2e-'))",'realpathSync(process.env.ORX_BENCH_ROOT!)')
+const acp='crates/agents-acp/src/'
+function stamp(stage,text){
+ return `if let Some(token) = ${text}.and_then(|s| s.strip_prefix("Witness ")).and_then(|s| s.get(..4)) {
+     eprintln!("FRAME ${stage} Witness {} {}", token, ${dt});
+ }`
+}
+const receive='let _ = sender.send((offset, bytes.to_vec())).await;'
+inject('crates/keep/src/lib.rs',receive,`${stamp('kept','std::str::from_utf8(bytes).ok().and_then(|s| s.find("Witness ").map(|i| &s[i..]))')}
+                    ${receive}`)
+const parse='if let Ok(value) = serde_json::from_str(&line) {'
+inject(acp+'process/wire.rs',parse,`${stamp('line','line.find("Witness ").map(|i| &line[i..])')}
+        ${parse}
+            ${stamp('parsed','(&value as &serde_json::Value)["params"]["update"]["content"]["text"].as_str()')}`)
+const notification='let update = &notification.params["update"];'
+inject(acp+'process/launch.rs',notification,notification+'\n'+stamp('notified','update["content"]["text"].as_str()'))
+function event(stage){
+ return `if let Event::Update(frame) = &event {
+   ${stamp(stage,'frame["content"]["text"].as_str()')}
+ }`
+}
+const channel='return sender.send(event).is_ok();'
+inject(acp+'process/session.rs',channel,event('queued')+'\n'+channel)
+const driver=acp+'driver.rs'
+const mark='ctx.mark_delivery(DeliveryState::Accepted);'
+inject(driver,mark,event('dequeued')+'\n'+mark+'\n'+event('accepted'))
+const drain='while let Ok(event) = events.try_recv() {'
+const src=readFileSync(driver,'utf8')
+assert.equal(src.split(drain).length,3)
+writeFileSync(driver,src.replaceAll(drain,drain+'\n'+event('drained')))

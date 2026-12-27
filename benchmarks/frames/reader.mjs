@@ -62,7 +62,11 @@ try{
   assert(Number(process.hrtime.bigint())-begin<25e9)
   if(!end)end=ids.length
   end=await next(chatId,ids,end,results)
+  if(results.length===1)writeFileSync(output+'.active','')
  }
  const stop=Number(process.hrtime.bigint())
- writeFileSync(output,JSON.stringify({begin,stop,results}))
+ const pages=results.length
+ await next(chatId,ids,end||ids.length,results)
+ const verified=Number(process.hrtime.bigint())
+ writeFileSync(output,JSON.stringify({begin,stop,pages,verified,results}))
 }finally{await client.close()}
