@@ -12,6 +12,10 @@ const CACHE_BYTES: usize = 512 * 1024;
 const MAX_CONTINUATIONS: usize = 16;
 const MAX_APPENDED: i64 = 8;
 const MAX_BLOCK: usize = 4096 * 7 / 8;
+const STRIDE: i64 = 4;
+const DENSE_TAIL: i64 = BRANCH_PAGE as i64 / 2;
+const MIN_COMPACTION: i64 = BRANCH_PAGE as i64 * 2 - DENSE_TAIL;
+const _: () = assert!(DENSE_TAIL >= MAX_APPENDED);
 
 #[derive(Default)]
 struct PathIndex {
@@ -19,6 +23,7 @@ struct PathIndex {
     other: HashMap<Box<str>, i64>,
     text_bytes: usize,
     head: i64,
+    sparse_until: Option<i64>,
 }
 
 fn message_uuid(id: &str) -> Option<Uuid> {
@@ -28,6 +33,30 @@ fn message_uuid(id: &str) -> Option<Uuid> {
 }
 
 impl PathIndex {
+    fn compact(&mut self) -> bool {
+        let Some(last) = self.messages.iter().flat_map(HashMap::values).max() else {
+            return false;
+        };
+        let until = i64::from(*last) - DENSE_TAIL;
+        if until - self.sparse_until.unwrap_or(0) < MIN_COMPACTION {
+            return false;
+        }
+        let blocks = std::mem::take(&mut self.messages);
+        let mut block = 0;
+        for (key, rank) in blocks.into_iter().flatten() {
+            let position = i64::from(rank);
+            if position < until && position != self.head && position % STRIDE != 0 {
+                continue;
+            }
+            if self.messages[block].len() == MAX_BLOCK && block + 1 < self.messages.len() {
+                block += 1;
+            }
+            self.messages[block].insert(key, rank);
+        }
+        self.sparse_until = Some(until);
+        true
+    }
+
     fn position(&self, id: &str) -> Option<i64> {
         message_uuid(id)
             .and_then(|key| self.messages.iter().find_map(|block| block.get(&key)))
@@ -144,37 +173,104 @@ impl Continuation {
             + path.text_bytes
     }
 
-    fn remember(self) {
+    fn compact(&mut self) -> bool {
+        Arc::get_mut(&mut self.path).is_some_and(|path| {
+            path.get_mut()
+                .unwrap_or_else(PoisonError::into_inner)
+                .compact()
+        })
+    }
+
+    fn remember(mut self) {
         let mut recent = CONTINUATIONS.lock().unwrap_or_else(PoisonError::into_inner);
         recent.retain(|entry| entry.scope != self.scope || entry.session != self.session);
-        if self.estimated_bytes() <= CACHE_BYTES {
-            recent.push(self);
+        if self.estimated_bytes() > CACHE_BYTES
+            && (!self.compact() || self.estimated_bytes() > CACHE_BYTES)
+        {
+            return;
         }
-        let mut bytes = 0;
-        let keep = recent
-            .iter()
-            .rev()
-            .take(MAX_CONTINUATIONS)
-            .take_while(|entry| {
-                bytes += entry.estimated_bytes();
-                bytes <= CACHE_BYTES
-            })
-            .count();
-        let discard = recent.len() - keep;
-        recent.drain(..discard);
+        recent.push(self);
+        if recent.len() > MAX_CONTINUATIONS {
+            recent.remove(0);
+        }
+        let mut bytes: usize = recent.iter().map(Self::estimated_bytes).sum();
+        for index in 0..recent.len() {
+            if bytes <= CACHE_BYTES {
+                break;
+            }
+            if recent[index].compact() {
+                bytes = recent.iter().map(Self::estimated_bytes).sum();
+            }
+        }
+        while bytes > CACHE_BYTES {
+            recent.remove(0);
+            bytes = recent.iter().map(Self::estimated_bytes).sum();
+        }
     }
+}
+
+fn walk_sparse(
+    store: &Store,
+    session: &str,
+    start: &str,
+    page_size: usize,
+    path: &Mutex<PathIndex>,
+    mut position: i64,
+    mut select: impl FnMut(store_sql::ChatAncestor) -> bool,
+) -> Result<bool> {
+    let mut pending = HashMap::new();
+    let mut end = None;
+    let mut conflict = false;
+    let size = (page_size + STRIDE as usize - 1).min(BRANCH_PAGE);
+    walk_branch_until(&mut store.conn(), session, start, size, |row| {
+        let previous = path
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .position(&row.id);
+        if previous.is_some_and(|rank| rank != position)
+            || pending.insert(row.id.clone(), position).is_some()
+        {
+            conflict = true;
+            return true;
+        }
+        position += 1;
+        if end.is_none() && select(row) {
+            end = Some(position);
+        }
+        end.is_some_and(|stop| position >= stop + STRIDE - 1)
+    })?;
+    if conflict || pending.is_empty() {
+        return Ok(false);
+    }
+    let mut index = path.lock().unwrap_or_else(PoisonError::into_inner);
+    Ok(pending
+        .into_iter()
+        .all(|(id, rank)| rank >= end.unwrap_or(position) || index.visit(&id, rank)))
 }
 
 pub fn transcript_page(
     store: &Store,
     session: &str,
     leaf: Option<&str>,
-    mut before: Option<&str>,
+    before: Option<&str>,
     limit: usize,
 ) -> Result<(Vec<super::StoredChatMessage>, bool)> {
-    use super::schema::chat_messages as m;
     let scope = store.branch_scope()?;
     let resume = Continuation::resume(store, &scope, session, leaf, before)?;
+    read_page(store, scope, session, leaf, before, limit, resume)
+}
+
+fn read_page(
+    store: &Store,
+    scope: BranchScope,
+    session: &str,
+    leaf: Option<&str>,
+    cursor: Option<&str>,
+    limit: usize,
+    resume: Option<(Arc<Mutex<PathIndex>>, i64)>,
+) -> Result<(Vec<super::StoredChatMessage>, bool)> {
+    use super::schema::chat_messages as m;
+    let mut before = cursor;
     let resumed = resume.is_some();
     let start = if resumed { before.or(leaf) } else { leaf };
     let page_size = match (before, resumed) {
@@ -183,6 +279,12 @@ pub fn transcript_page(
         _ => BRANCH_PAGE,
     };
     let (path, mut position) = resume.unwrap_or_default();
+    let sparse = resumed
+        && path
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .sparse_until
+            .is_some();
     let mut page = Vec::new();
     let mut older = false;
     let mut select = |row: store_sql::ChatAncestor| {
@@ -205,18 +307,33 @@ pub fn transcript_page(
     };
     let mut found = false;
     if let Some(start) = start {
-        walk_branch_until(&mut store.conn(), session, start, page_size, |row| {
-            if !path
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .visit(&row.id, position)
-            {
-                return true;
+        if sparse {
+            if !walk_sparse(
+                store,
+                session,
+                start,
+                page_size,
+                &path,
+                position,
+                &mut select,
+            )? {
+                return read_page(store, scope, session, leaf, cursor, limit, None);
             }
-            position += 1;
             found = true;
-            select(row)
-        })?;
+        } else {
+            walk_branch_until(&mut store.conn(), session, start, page_size, |row| {
+                if !path
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .visit(&row.id, position)
+                {
+                    return true;
+                }
+                position += 1;
+                found = true;
+                select(row)
+            })?;
+        }
     }
     if !found {
         let rows = m::table
