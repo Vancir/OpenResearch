@@ -86,7 +86,7 @@ pub fn branch_snapshot(store: &Store, parent: &str, leaf: &str) -> Result<String
         read.commit()?;
         let users = path
             .iter()
-            .filter(|row| row.is_user)
+            .filter(|row| row.role == "user")
             .map(|row| row.id.as_str());
         return Ok(request_index(users, leaf, bytes));
     }

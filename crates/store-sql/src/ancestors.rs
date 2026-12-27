@@ -114,8 +114,8 @@ pub struct ChatAncestor {
     pub id: String,
     #[diesel(sql_type = diesel::sql_types::Nullable<Text>)]
     pub parent_id: Option<String>,
-    #[diesel(sql_type = diesel::sql_types::Bool)]
-    pub is_user: bool,
+    #[diesel(sql_type = Text)]
+    pub role: String,
 }
 
 pub fn chat_ancestor_page(
@@ -125,15 +125,15 @@ pub fn chat_ancestor_page(
     limit: i64,
 ) -> QueryResult<Vec<ChatAncestor>> {
     diesel::sql_query(
-        "WITH RECURSIVE chain(id, parent_id, is_user, depth) AS (
-            SELECT id, parent_id, role = 'user', 0 FROM chat_messages
+        "WITH RECURSIVE chain(id, parent_id, role, depth) AS (
+            SELECT id, parent_id, role, 0 FROM chat_messages
             WHERE id = ? AND session_id = ?
             UNION ALL
-            SELECT m.id, m.parent_id, m.role = 'user', chain.depth + 1
+            SELECT m.id, m.parent_id, m.role, chain.depth + 1
             FROM chain JOIN chat_messages m ON m.id = chain.parent_id
             WHERE m.session_id = ? LIMIT ?
         )
-        SELECT id, parent_id, is_user FROM chain ORDER BY depth",
+        SELECT id, parent_id, role FROM chain ORDER BY depth",
     )
     .bind::<Text, _>(leaf)
     .bind::<Text, _>(session)

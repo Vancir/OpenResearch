@@ -444,39 +444,28 @@ pub fn transcript(
     limit: usize,
     before: Option<&str>,
 ) -> Result<String> {
-    let messages = turns::Turns::messages(store, session_id)?;
-    let session = store.get_chat_session(session_id)?;
-    let path = crate::forks::active_path(
-        &messages,
-        session
-            .as_ref()
-            .and_then(|session| session.active_leaf_id.as_deref()),
-    );
-    let end = match before {
-        Some(id) => path
-            .iter()
-            .position(|message| message.id == id)
-            .ok_or_else(|| anyhow!("The message is not on this chat's active branch."))?,
-        None => path.len(),
-    };
-    let selected: Vec<_> = path[..end]
-        .iter()
-        .copied()
-        .filter(|message| matches!(message.role.as_str(), "user" | "assistant"))
-        .rev()
-        .take(limit)
-        .collect();
+    let read = store.begin_read()?;
+    let session = store
+        .get_chat_session(session_id)?
+        .ok_or_else(|| anyhow!("No chat `{session_id}` exists."))?;
+    let (selected, older) = turns::db::transcript_page(
+        store,
+        session_id,
+        session.active_leaf_id.as_deref(),
+        before,
+        limit,
+    )?;
+    read.commit()?;
     let recent: Vec<String> = selected
         .iter()
-        .rev()
-        .map(|message| crate::handoff::snapshot([*message], 8 * 1024))
+        .map(|message| crate::handoff::snapshot([message], 8 * 1024))
         .collect();
     Ok(if recent.is_empty() {
         format!("Chat `{session_id}` has no messages yet.")
     } else {
         let mut text = recent.join("\n\n");
-        if end > selected.len() {
-            if let Some(oldest) = selected.last() {
+        if older {
+            if let Some(oldest) = selected.first() {
                 text.push_str(&format!(
                     "\n\nOlder messages: `read {{\"before\":\"{}\",\"limit\":{limit}}}`.",
                     message_ref(&oldest.id)

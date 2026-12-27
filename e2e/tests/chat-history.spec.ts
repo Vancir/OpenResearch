@@ -58,6 +58,43 @@ test('a side chat uses the parent history from when it was opened', async ({ pag
   expect(prompt).not.toContain('Use the cobalt model.')
 })
 
+test('MCP read pages backward only along the active branch', async ({ orx, project, agent }) => {
+  const create = async () => (await orx.api<{ session: { id: string } }>('/api/chat/sessions', { projectId: project.id })).session.id
+  const chatId = await create()
+  const chat = `/api/chat/sessions/${chatId}`
+  const turn = async (text: string, answer: string, messageId?: string) => {
+    agent.script(text, [{ say: answer }])
+    await orx.api(`${chat}/${messageId ? 'fork' : 'message'}`, { text, messageId })
+    await expect.poll(() => orx.api(chat)).toMatchObject({ session: { busy: false } })
+    return (await orx.api<History>(`${chat}/messages`)).messages
+  }
+  await turn('Which method?', 'Use amber.')
+  const original = await turn('First attempt.', 'Discarded result.')
+  const edited = await turn('Second attempt.', 'Verified result.', original[2]!.id)
+  const cursor = edited[4]!.id.slice(0, 12)
+  const reader = `/api/chat/sessions/${await create()}`
+  const calls = [undefined, cursor, original[0]!.id, original[3]!.id].map((before, id) => JSON.stringify({
+    jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'read', arguments: { chatId, before, limit: 2 } },
+  }))
+  const output = `${orx.root}/pages.jsonl`
+  agent.script('Read the selected branch.', [
+    { run: `printf '%s\\n' ${calls.map(call => `'${call}'`).join(' ')} | orx mcp > '${output}'` },
+    { say: 'Finished reading.' },
+  ])
+  await orx.api(`${reader}/message`, { text: 'Read the selected branch.' })
+  await expect.poll(() => orx.api(reader)).toMatchObject({ session: { busy: false } })
+  const pages = readFileSync(output, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+  expect(pages).toHaveLength(4)
+  const page = (id: number) => pages.find(reply => reply.id === id).result.content[0].text
+  expect(page(0)).toMatch(/Second attempt\.[\s\S]*Verified result\./)
+  expect(page(0)).toContain(`"before":"${cursor}","limit":2`)
+  expect(page(0)).not.toContain('Discarded result.')
+  expect(page(1)).toMatch(/Which method\?[\s\S]*Use amber\./)
+  expect(page(1)).not.toContain('Older messages')
+  expect(page(2)).toContain('has no messages yet')
+  expect(page(3)).toContain("The message is not on this chat's active branch.")
+})
+
 test('long chat opens at the latest turn, loads older messages on scroll and exports the entire conversation', async ({ page, project, agent, orx }) => {
   await project.open(page)
   agent.script('Describe the initial baseline.', [{ say: 'The first score was 0.17.' }])

@@ -1273,11 +1273,10 @@ fn read(caller: &StoredChatSession, args: &ReadArgs) -> Result<String> {
         .map(|message| message.session_id.as_str())
         .or(chat_id)
         .unwrap_or(&caller.id);
-    let target = chat(&store, id)?;
     let limit = args.limit.unwrap_or(10).clamp(1, 50);
     delegation::transcript(
         &store,
-        &target.id,
+        id,
         limit as usize,
         cited.as_ref().map(|message| message.id.as_str()),
     )
