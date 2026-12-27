@@ -1,3 +1,4 @@
+import {clock,origin,timeline} from './timeline.mjs'
 import {resolve} from 'node:path'
 import {writeFileSync,existsSync,readFileSync,rmSync,statSync,openSync,closeSync,readSync} from 'node:fs'
 import {createHash} from 'node:crypto'
@@ -143,25 +144,54 @@ async function compare(writer,size,total,distance,after=0){
  report({phase:'tree'+size,step:0,of:total-2,unit:'messages'})
  const {path,harness,native,confirmed,anchor}=await prepare(size,total,distance,after,0)
  report({phase:'return'+size,step:0,of:rounds*variants*offsets.length,unit:'visits'})
- let step=0,digest
+ let step=0,digest,extra=0,previous
+ const visits=[]
  for(let j=0;j<rounds;j++){
   for(const lag of offsets.slice(j%offsets.length).concat(offsets.slice(0,j%offsets.length))){
-  for(const key of orders[(j+offsets.indexOf(lag))%orders.length]){
-   console.log('BEGIN',JSON.stringify({size,key,j,distance,after,lag}))
+   for(const key of orders[(j+offsets.indexOf(lag))%orders.length])visits.push({j,lag,key,mode:'cold'})
+  }
+ }
+ if(size===64){
+  for(let j=0;j<rounds;j++){
+   for(const key of j%2?['early','current']:['current','early']){
+    for(const mode of j%4<2?['warm','message']:['message','warm']){
+     visits.push({j,lag:'send',key,mode})
+    }
+   }
+  }
+ }
+ let lastKey
+ for(const {j,lag,key,mode} of visits){
+   const warm=mode!=='cold',competing=mode==='message'
+   if(warm&&!extra)report({phase:'continuous',step:0,of:rounds*4,unit:'visits'})
+   if(warm&&lastKey!==key)await restart(key)
+   lastKey=key
+   console.log('BEGIN',JSON.stringify({size,key,j,distance,after,lag,mode}))
    if(step){
     await orx.api(path,{harness:'codex'},'PATCH')
     agent.script('Review image.',[{say:'Codex checkpoint.'}])
     await orx.api(path+'/fork',{messageId:anchor})
     await idle(path)
    }
-   await restart(key)
+   if(!warm)await restart(key)
    const state=await idle(path)
    assert.equal(state.harness,'codex')
    const reply=state.activeLeafId
-   const text='Return to ACP.',token=[size,key,j,lag].join('-')
+   const text='Return to ACP.',token=[size,key,j,lag,mode].join('-')
+   let rival,rivalText,rivalNative
+   if(competing){
+    rival=await create()
+    const first='Warm competing chat '+token
+    agent.script(first,[{say:'Ready to compete.'}])
+    await orx.api(rival+'/message',{text:first})
+    rivalNative=(await idle(rival)).nativeConfiguration.sessionId
+    assert(rivalNative)
+    rivalText='Competing message '+token
+    agent.script(rivalText,[{say:'Competing reply.'}])
+   }
    agent.script(text,[{hold:token},{say:'Acknowledged.'}])
    const offset=statSync(orx.log).size,agentOffset=statSync(orx.agentLog).size
-   const start=performance.now()
+   const started=clock(),start=performance.now()
    const change=orx.api(path,{harness},'PATCH').then(()=>performance.now()-start)
    const write=(async()=>{
     if(lag==='alone')return {}
@@ -169,13 +199,16 @@ async function compare(writer,size,total,distance,after=0){
      await change
      await delay(15)
     }else if(lag)await delay(lag)
-    const t=performance.now()
-    await orx.api(writer,{title:token},'PATCH')
-    return {writeAt:t-start,write:performance.now()-t}
+    const dispatch=clock(),t=performance.now()
+    if(competing)await orx.api(rival+'/message',{text:rivalText})
+    else await orx.api(writer,{title:token},'PATCH')
+    return {dispatch,writeAt:t-start,write:performance.now()-t}
    })()
    const switchMs=await change
+   const sentAt=clock()
+   let controller
    const send=orx.api(path+'/message',{text})
-   const reached=agent.reached(token).then(()=>performance.now()-start)
+   const reached=agent.reached(token).then(()=>{controller=clock();return performance.now()-start})
    const [,delivery,overlap]=await Promise.race([Promise.all([send,reached,write]),delay(45000,null,{ref:false}).then(()=>{throw Error('delivery timeout '+token)})])
    const rss=small?undefined:Number(readFileSync('/proc/'+orx.pid()+'/status','utf8').match(/^VmHWM:\s+(\d+) kB/m)[1])/1024
    agent.release(token)
@@ -228,33 +261,61 @@ async function compare(writer,size,total,distance,after=0){
    }
    const id=path.slice(root.length),wid=writer.slice(root.length)
    const [enter]=await trace(offset,'ENTER '+id+' ')
+   assert(started<=enter&&enter<=sentAt)
+   const stagesACP=timeline(since(orx.log,offset),since(orx.agentLog,agentOffset),{id,text,native,sent:sentAt,confirmed:controller,previous})
+   previous=stagesACP
+   if(competing){
+    const peer=await idle(rival)
+    assert.equal(peer.nativeModels[0].id,'e2e')
+    const peerRequests=since(orx.agentLog,agentOffset).filter(s=>s.includes('session/prompt')&&s.includes(rivalText))
+     .map(s=>JSON.parse(s.slice(s.indexOf('{')))).filter(r=>r.method==='session/prompt')
+    assert.deepEqual(peerRequests.map(request=>request.params.sessionId),[rivalNative])
+    const history=await orx.api(rival+'/messages')
+    assert(JSON.stringify(history.messages.at(-1).parts).includes('Competing reply.'))
+    const rid=rival.slice(root.length)
+    const [admitted]=await trace(offset,'SUBMIT '+rid+' ')
+    const [[,,launched]]=await trace(offset,'SLOT '+rid+' ')
+    assert(overlap.dispatch<=admitted&&admitted<=launched)
+    overlap.rival={admitted,launched,entryMs:(admitted-overlap.dispatch)/1e6,
+     handlerOverlapMs:Math.max(0,Math.min(launched,stagesACP.released)-Math.max(admitted,stagesACP.submit))/1e6}
+   }
    const locks=await trace(offset,'LOCK '+id+' ')
    assert.equal(locks.length,1)
    const [waiting,acquired,began,ended,saving,done,changed]=locks[0]
    const ticks=[enter,waiting,acquired,began,ended,saving,done]
    assert.deepEqual(ticks,ticks.toSorted((a,b)=>a-b))
-   const timing={ticks,changed,pre:(waiting-enter)/1e6,wait:(acquired-waiting)/1e6,hold:(done-acquired)/1e6,backfill:(ended-began)/1e6,commit:(done-saving)/1e6}
+   const timing={started,stagesACP,entryMs:(enter-started)/1e6,ticks,changed,pre:(waiting-enter)/1e6,wait:(acquired-waiting)/1e6,hold:(done-acquired)/1e6,backfill:(ended-began)/1e6,commit:(done-saving)/1e6}
    if(lag==='send')assert(overlap.writeAt>=switchMs)
    const outer=since(orx.log,offset).filter(s=>s.startsWith('OUTER ')).map(s=>JSON.parse(s.slice(6)))
    const switches=outer.filter(([t,a,c,b])=>t>=waiting&&a<=acquired&&c>=saving&&b<=done)
    assert.equal(switches.length,1)
    assert.equal(switches[0][5],'commit')
    timing.outer=outer
-   const submissions=outer.filter(row=>row[4].includes(key==='current'?'crates/chats/src/lib.rs:':'crates/chats/src/handoff.rs:')&&row[0]>=done)
-   assert.equal(submissions.length,1)
-   timing.admission=(submissions[0][3]-submissions[0][1])/1e6
    const [[stages,context,slot]]=await trace(offset,'PREP '+id+' ')
+   const admissions=outer.filter(row=>row[4].includes(key==='current'?'crates/chats/src/lib.rs:':'crates/chats/src/handoff.rs:')&&row[0]>=done)
+   assert.equal(admissions.length,competing?2:1)
+   const submissions=admissions.filter(row=>row[1]<=stages[0]&&stages[3]<=row[2])
+   assert.equal(submissions.length,1)
+   if(competing){
+    const [[peerStages]]=await trace(offset,'PREP '+rival.slice(root.length)+' ')
+    const peers=admissions.filter(row=>row[1]<=peerStages[0]&&peerStages[3]<=row[2])
+    assert.equal(peers.length,1)
+    assert.notEqual(peers[0],submissions[0])
+    overlap.rival.tx=peers[0]
+    overlap.rival.waitMs=(peers[0][1]-peers[0][0])/1e6
+   }
+   timing.admission=(submissions[0][3]-submissions[0][1])/1e6
    const slots=await trace(offset,'SLOT '+id+' ')
    assert.equal(slots.length,1)
    const [requested,held,released]=slots[0]
    assert.deepEqual(slot,[requested,held])
-   const warm=since(orx.log,offset).filter(x=>x.startsWith('EARLY '+id+' ')).map(x=>JSON.parse(x.slice(x.indexOf('['))))
-   assert.equal(warm.length,Number(key==='early'))
+   const prefetched=since(orx.log,offset).filter(x=>x.startsWith('EARLY '+id+' ')).map(x=>JSON.parse(x.slice(x.indexOf('['))))
+   assert.equal(prefetched.length,Number(key==='early'))
    if(key==='early'){
     assert(!since(orx.log,offset).some(x=>x.startsWith('WORKTREE '+id+' ')))
-    const [[from,to]]=warm
+    const [[from,to]]=prefetched
     assert(done<=from&&from<to&&to<=context[0])
-    timing.early=warm[0]
+    timing.early=prefetched[0]
     timing.earlyMs=(to-from)/1e6
    }else if(key!=='current')assert.deepEqual(await trace(offset,'WORKTREE '+id+' '),[key==='blocking'])
    Object.assign(timing,{slotWait:(held-requested)/1e6,slotHold:(released-held)/1e6,released})
@@ -268,14 +329,16 @@ async function compare(writer,size,total,distance,after=0){
     historyMs:(projectStart-startContext)/1e6,checkoutMs:(checkoutEnd-projectStart)/1e6,
     gitMs:(timing.earlyMs??0)+(gitEnd-checkoutEnd)/1e6,postGitMs:(append-gitEnd)/1e6,appendMs:(save-append)/1e6})
    const titles=since(orx.log,offset).filter(s=>s.startsWith('TITLE '+wid+' '))
-   assert.equal(titles.length,Number(lag!=='alone'))
-   if(lag!=='alone'){
+   assert.equal(titles.length,Number(lag!=='alone'&&!competing))
+   if(lag!=='alone'&&!competing){
     const [arrived]=await trace(offset,'ENTER '+wid+' ')
     const [[update,updated]]=await trace(offset,'TITLE '+wid+' ')
     assert(arrived<=update&&update<=updated)
     assert.equal((await orx.api(writer)).session.title,token)
     const [reply]=await trace(offset,'REPLY '+wid+' ')
     assert(reply>=updated)
+    assert(arrived>=overlap.dispatch)
+    timing.titleIngress=(arrived-overlap.dispatch)/1e6
     timing.reply=reply
     timing.afterTitle=(reply-updated)/1e6
     timing.writeDuringGit=key==='early'&&update>=timing.early[0]&&updated<=timing.early[1]
@@ -287,10 +350,27 @@ async function compare(writer,size,total,distance,after=0){
      titleMs:(updated-update)/1e6,titleBefore:(update-arrived)/1e6,
      overlapMs:Math.max(0,Math.min(updated,done)-Math.max(update,acquired))/1e6})
    }
-   measure(++step,{size,j,key,distance,after,lag,switchMs,delivery,send:delivery-switchMs,...overlap,...counters,...timing,rss,digest},lag==='send'?['delivery','write','slotHold','repeated']:['delivery',lag==='alone'?'slotHold':'write'])
-  }
-  }
+   const row={size,j,key,distance,after,lag,mode,switchMs,delivery,send:delivery-switchMs,...overlap,...counters,...timing,rss,digest}
+   if(warm){
+    if(!competing){
+     const second='Follow-up '+token
+     const off=statSync(orx.log).size,agentOff=statSync(orx.agentLog).size
+     agent.script(second,[{hold:second},{say:'Continued.'}])
+     const sent=clock()
+     const submission=orx.api(path+'/message',{text:second})
+     const ack=agent.reached(second).then(()=>clock())
+     const [,confirmedAt]=await Promise.race([Promise.all([submission,ack]),delay(45000,null,{ref:false}).then(()=>{throw Error('follow-up timeout')})])
+     agent.release(second)
+     assert.equal((await idle(path)).nativeModels[0].id,'e2e')
+     row.follow=timeline(since(orx.log,off),since(orx.agentLog,agentOff),{id,text:second,native,sent,confirmed:confirmedAt,previous})
+     previous=row.follow
+    }
+    console.log(small?'SMOKE_CONTINUOUS':'CONTINUOUS',JSON.stringify(row))
+    report({step:++extra})
+   }else measure(++step,row,lag==='send'?['delivery','write','slotHold','repeated']:['delivery',lag==='alone'?'slotHold':'write'])
  }
+ assert.equal(step,rounds*variants*offsets.length)
+ assert.equal(extra,size===64?4*rounds:0)
 }
 async function verifyReplacement(){
  const chat=await create()
@@ -349,7 +429,7 @@ try{
  const hashes=Object.values(paths).map(path=>hash(readFileSync(path)))
  assert.equal(new Set(hashes).size,2)
  console.log('BINARIES',...hashes)
- orx=await startOrx({agent,outside,codex:true,env:{ORX_E2E_AGENT_LOAD_MODELS:'1'}})
+ orx=await startOrx({agent,outside,codex:true,env:{ORX_E2E_AGENT_LOAD_MODELS:'1',ORX_BENCH_ORIGIN:String(origin)}})
  await orx.onboard()
  project=await orx.createProject('switching')
  const writer=await create()

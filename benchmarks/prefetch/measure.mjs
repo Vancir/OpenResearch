@@ -104,6 +104,8 @@ revise('crates/chats/src/db/sessions.rs',patch=>{
     pub fn set_chat_session_title_if_placeholder`)
 })
 revise('crates/chats/src/commands/mod.rs',patch=>{
+ const submit='submit_chat_message(cx, id, req, None).await'
+ patch(submit,'eprintln!("SUBMIT {} {}",id,turns::db::bench_clock()); '+submit)
  const entry='let session = if req.agent.is_some() || req.harness.is_some() || req.profile.is_some() {'
  patch(entry,'eprintln!("ENTER {} {}",id,turns::db::bench_clock()); '+entry)
  const reply='return Err(bad_request("nothing to update"));\n        };\n        let busy = state.chat.turns.state().occupied(&id).await.is_some();'
@@ -112,8 +114,7 @@ revise('crates/chats/src/commands/mod.rs',patch=>{
 revise('crates/store/src/open.rs',patch=>{
  const begin='pub fn begin_immediate(&self)'
  patch(begin,`pub fn bench_clock() -> u64 {
-        static START: std::sync::LazyLock<std::time::Instant> = std::sync::LazyLock::new(std::time::Instant::now);
-        START.elapsed().as_nanos() as u64
+        system::clock::handoff_ns()
     }
     #[track_caller]
     `+begin)
