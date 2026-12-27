@@ -41,6 +41,13 @@ const end=`
     let queries=total.load(Ordering::Relaxed);
 `
 revise('crates/chats/src/handoff.rs',patch=>{
+ if(!baseline){
+  const git='let text = worktree_state(&checkout.root, session.created_at);'
+  patch(git,`let collect=|| worktree_state(&checkout.root, session.created_at);
+            let blocking=std::env::var("ORX_BENCH_GIT").as_deref()==Ok("blocking");
+            let text=if blocking {tokio::task::block_in_place(collect)} else {collect()};
+            eprintln!("WORKTREE {} {}",session.id,blocking);`)
+ }
  const first='let snapshot = store.begin_read()?;'
  patch(first,start+'let mut bodies=0usize; '+first)
  const check='|message, possible| {'
@@ -48,7 +55,7 @@ revise('crates/chats/src/handoff.rs',patch=>{
  const body='let message = turns::Turns::message(store, &message.id)?'
  patch(body,'bodies+=1; '+body)
  patch('Ok(position)',end+`
-    eprintln!("SCAN {} {}",leaf,serde_json::json!({"ns":ns,"rows":rows,"fetched":fetched,"bodies":bodies,"switched":position.switched,"sql":queries,"since":position.since,"delivery":matches!(scan, Scan::Position)}));
+    eprintln!("SCAN {} {}",leaf,serde_json::json!({"chat":session.id,"ns":ns,"rows":rows,"fetched":fetched,"bodies":bodies,"switched":position.switched,"sql":queries,"since":position.since,"delivery":matches!(scan, Scan::Position)}));
     Ok(position)`)
 })
 revise('crates/chats/src/switch.rs',patch=>{
@@ -99,6 +106,8 @@ revise('crates/chats/src/db/sessions.rs',patch=>{
 revise('crates/chats/src/commands/mod.rs',patch=>{
  const entry='let session = if req.agent.is_some() || req.harness.is_some() || req.profile.is_some() {'
  patch(entry,'eprintln!("ENTER {} {}",id,turns::db::bench_clock()); '+entry)
+ const reply='return Err(bad_request("nothing to update"));\n        };\n        let busy = state.chat.turns.state().occupied(&id).await.is_some();'
+ patch(reply,reply+' eprintln!("REPLY {} {}",id,turns::db::bench_clock());')
 })
 revise('crates/store/src/open.rs',patch=>{
  const begin='pub fn begin_immediate(&self)'
@@ -143,19 +152,21 @@ revise('crates/chats/src/lib.rs',patch=>{
  patch(flags,'let flag_start=Store::bench_clock(); '+flags)
  const begin=baseline?'let tx = store.begin_immediate()?;\n            let flag_start=':'let prepared = handoff::prepare_context('
  patch(begin,'crate::handoff::STAGES.take(); '+begin)
- if(!baseline){
-  const lock='let Some(launching) = self'
-  patch(lock,'let first_context=crate::handoff::STAGES.take(); let slot_start=Store::bench_clock(); '+lock)
-  const held='let guard = launching.reservation();'
-  patch(held,held+' let slot_held=Store::bench_clock();')
- }
+ const lock='let Some(launching) = self\n            .turns\n            .admit(session_id)\n            .await\n            .launching(guard, &turn_id)'
+ patch(lock,(baseline?'':'let first_context=crate::handoff::STAGES.take(); ')+`
+            let slot_start=Store::bench_clock();
+            let slot=self.turns.admit(session_id).await;
+            let slot_held=Store::bench_clock();
+            let Some(launching) = slot.launching(guard, &turn_id)`)
+ const launched='let launched = launching.launch(start)?;'
+ patch(launched,launched+' let slot_end=Store::bench_clock(); eprintln!("SLOT {} {}",session_id,serde_json::json!([slot_start,slot_held,slot_end]));')
  const prep='let start = guard\n                .'+(baseline?'prepare(':'prepare_with_text(')
  patch(prep,'let prep_start=Store::bench_clock(); '+prep)
  const append='match turns::Turns::append_turn(&store, owners, stored_user.as_ref(), &turn)? {'
  patch(append,'let append_start=Store::bench_clock(); '+append)
  const finish='tx.commit()?;\n            start\n        };\n\n        if starts_session'
  patch(finish,`let saving=Store::bench_clock(); tx.commit()?;
-            eprintln!("PREP {} {}",session_id,serde_json::json!([[flag_start,prep_start,append_start,saving],${baseline?'crate::handoff::STAGES.take()':'first_context,[slot_start,slot_held]'}]));
+            eprintln!("PREP {} {}",session_id,serde_json::json!([[flag_start,prep_start,append_start,saving],${baseline?'crate::handoff::STAGES.take()':'first_context'},[slot_start,slot_held]]));
             start
         };
 

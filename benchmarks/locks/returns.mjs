@@ -6,12 +6,17 @@ import assert from 'node:assert/strict'
 const small=process.argv.includes('--smoke')
 const paths=small?{current:resolve(process.env.ORX_CONTROL),next:resolve(process.env.ORX_E2E_BINARY)}:
  Object.fromEntries(['current','next'].map(key=>[key,resolve(key,'orx')]))
-const orders=[['current','next'],['next','current']]
+const keys=['current','next','blocking']
+const orders=keys.flatMap((key,i)=>{
+ const order=keys.slice(i).concat(keys.slice(0,i))
+ return [order,order.toReversed()]
+})
 const offsets=small?['send']:['alone',5,'send']
 const variants=orders[0].length
 async function restart(key){
  orx.env.ORX_FIXED_PAGE='0'
- await orx.restart('SIGTERM',{binary:paths[key]})
+ orx.env.ORX_BENCH_GIT=key
+ await orx.restart('SIGTERM',{binary:paths[key==='blocking'?'next':key]})
 }
 process.env.ORX_E2E_BINARY=paths.next
 process.env.TEST_PARALLEL_INDEX='28'
@@ -32,7 +37,7 @@ function measure(step,row,names){
   const id=[row.key,row.size,row.lag,name].join('_')
   const data=metrics[id]??=[]
   data.push(row[name])
-  m[id]=median(data)
+  m[id]=name==='repeated'?100*data.reduce((a,b)=>a+b,0)/data.length:median(data)
  }
  report({step,m})
 }
@@ -218,11 +223,11 @@ async function compare(writer,size,total,distance,after=0){
     assert(a.sql>0&&a.rows>=1&&a.fetched>=a.rows)
     assert.equal(a.rows,after+3)
     const records=since(orx.log,offset).filter(x=>x.startsWith('SCAN ')).map(x=>JSON.parse(x.slice(x.indexOf('{'))))
-    const passes=records.filter(r=>r.delivery&&r.since===confirmed)
-    assert(passes.length===1||key==='next'&&passes.length===2)
-    const record=passes.at(-1)
-    assert(record&&record.switched&&record.rows<=record.fetched)
-    counters={passes:passes.length,selection:a.ns/1e6,visited:a.rows,fetched:a.fetched,sql:a.sql,scan:record.ns/1e6,scanRows:record.rows,scanFetched:record.fetched,bodies:record.bodies,scanSql:record.sql}
+    const passes=records.filter(r=>r.delivery&&r.chat===path.slice(root.length))
+    assert(passes.length===1||key!=='current'&&passes.length===2)
+    assert(passes.every(r=>r.since===confirmed&&r.switched&&r.rows<=r.fetched))
+    const sum=name=>passes.reduce((value,r)=>value+r[name],0)
+    counters={passes:passes.length,scans:passes,repeated:Number(passes.length===2),selection:a.ns/1e6,visited:a.rows,fetched:a.fetched,sql:a.sql,scan:sum('ns')/1e6,scanRows:sum('rows'),scanFetched:sum('fetched'),bodies:sum('bodies'),scanSql:sum('sql')}
    }
    const id=path.slice(root.length),wid=writer.slice(root.length)
    const [enter]=await trace(offset,'ENTER '+id+' ')
@@ -242,10 +247,17 @@ async function compare(writer,size,total,distance,after=0){
    assert.equal(submissions.length,1)
    timing.admission=(submissions[0][3]-submissions[0][1])/1e6
    const [[stages,context,slot]]=await trace(offset,'PREP '+id+' ')
+   const slots=await trace(offset,'SLOT '+id+' ')
+   assert.equal(slots.length,1)
+   const [requested,held,released]=slots[0]
+   assert.deepEqual(slot,[requested,held])
+   if(key!=='current')assert.deepEqual(await trace(offset,'WORKTREE '+id+' '),[key==='blocking'])
+   Object.assign(timing,{slotWait:(held-requested)/1e6,slotHold:(released-held)/1e6,released})
    const [flag,prepare,append,save]=stages
    const [startContext,projectStart,checkoutEnd,gitEnd]=context
-   const sequence=key==='current'?[submissions[0][1],flag,prepare,...context,append,save,submissions[0][2]]:
+   const sequence=key==='current'?[...slot,submissions[0][0],submissions[0][1],flag,prepare,...context,append,save,submissions[0][2]]:
     [...context,...slot,submissions[0][0],submissions[0][1],flag,prepare,append,save,submissions[0][2]]
+   sequence.push(submissions[0][3],released)
    assert.deepEqual(sequence,sequence.toSorted((a,b)=>a-b))
    Object.assign(timing,{stages,context,slot,flagsMs:(prepare-flag)/1e6,prepareMs:(append-prepare)/1e6,
     historyMs:(projectStart-startContext)/1e6,checkoutMs:(checkoutEnd-projectStart)/1e6,
@@ -257,7 +269,11 @@ async function compare(writer,size,total,distance,after=0){
     const [[update,updated]]=await trace(offset,'TITLE '+wid+' ')
     assert(arrived<=update&&update<=updated)
     assert.equal((await orx.api(writer)).session.title,token)
-    timing.writeDuringRead=key==='next'&&update>=startContext&&updated<=gitEnd
+    const [reply]=await trace(offset,'REPLY '+wid+' ')
+    assert(reply>=updated)
+    timing.reply=reply
+    timing.afterTitle=(reply-updated)/1e6
+    timing.writeDuringRead=key!=='current'&&update>=startContext&&updated<=gitEnd
     if(timing.writeDuringRead)assert.equal(counters.passes,2)
     const competing=outer.filter(row=>row!==switches[0]&&row[1]<updated&&row[3]>update)
     const otherOverlapMs=competing.reduce((sum,[,a,,b])=>sum+Math.min(updated,b)-Math.max(update,a),0)/1e6
@@ -265,7 +281,7 @@ async function compare(writer,size,total,distance,after=0){
      titleMs:(updated-update)/1e6,titleBefore:(update-arrived)/1e6,
      overlapMs:Math.max(0,Math.min(updated,done)-Math.max(update,acquired))/1e6})
    }
-   measure(++step,{size,j,key,distance,after,lag,switchMs,delivery,send:delivery-switchMs,...overlap,...counters,...timing,rss,digest},['switchMs','delivery','write','admission','gitMs'])
+   measure(++step,{size,j,key,distance,after,lag,switchMs,delivery,send:delivery-switchMs,...overlap,...counters,...timing,rss,digest},lag==='send'?['delivery','write','slotHold','scan','admission','repeated']:['delivery',lag==='alone'?'slotHold':'write'])
   }
   }
  }
@@ -325,7 +341,7 @@ async function verifyReplacement(){
 }
 try{
  const hashes=Object.values(paths).map(path=>hash(readFileSync(path)))
- assert.equal(new Set(hashes).size,variants)
+ assert.equal(new Set(hashes).size,2)
  console.log('BINARIES',...hashes)
  orx=await startOrx({agent,outside,codex:true,env:{ORX_E2E_AGENT_LOAD_MODELS:'1'}})
  await orx.onboard()
