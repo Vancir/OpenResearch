@@ -15,7 +15,7 @@ const MAX_BLOCK: usize = 4096 * 7 / 8;
 
 #[derive(Default)]
 struct PathIndex {
-    messages: [HashMap<Uuid, i64>; 3],
+    messages: [HashMap<Uuid, i32>; 3],
     other: HashMap<Box<str>, i64>,
     text_bytes: usize,
     head: i64,
@@ -29,11 +29,10 @@ fn message_uuid(id: &str) -> Option<Uuid> {
 
 impl PathIndex {
     fn position(&self, id: &str) -> Option<i64> {
-        match message_uuid(id) {
-            Some(key) => self.messages.iter().find_map(|block| block.get(&key)),
-            None => self.other.get(id),
-        }
-        .copied()
+        message_uuid(id)
+            .and_then(|key| self.messages.iter().find_map(|block| block.get(&key)))
+            .map(|rank| i64::from(*rank))
+            .or_else(|| self.other.get(id).copied())
     }
 
     fn visit(&mut self, id: &str, position: i64) -> bool {
@@ -41,15 +40,20 @@ impl PathIndex {
             let mut target = 0;
             for (index, block) in self.messages.iter().enumerate() {
                 if let Some(previous) = block.get(&key) {
-                    return *previous == position;
+                    return i64::from(*previous) == position;
                 }
                 target = index;
                 if block.len() < MAX_BLOCK {
                     break;
                 }
             }
-            self.messages[target].insert(key, position);
-            return true;
+            if let Ok(rank) = i32::try_from(position) {
+                if !self.other.is_empty() && self.other.contains_key(id) {
+                    return false;
+                }
+                self.messages[target].insert(key, rank);
+                return true;
+            }
         }
         if let Some(previous) = self.other.get(id) {
             return *previous == position;
@@ -125,8 +129,8 @@ impl Continuation {
     }
 
     fn estimated_bytes(&self) -> usize {
-        fn table_bytes<K>(map: &HashMap<K, i64>) -> usize {
-            map.capacity().next_power_of_two() * (size_of::<(K, i64)>() + 1)
+        fn table_bytes<K, V>(map: &HashMap<K, V>) -> usize {
+            map.capacity().next_power_of_two() * (size_of::<(K, V)>() + 1)
         }
 
         let path = self.path.lock().unwrap_or_else(PoisonError::into_inner);
