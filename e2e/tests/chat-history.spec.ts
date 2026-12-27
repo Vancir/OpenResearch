@@ -3,6 +3,24 @@ import { expect, send, test } from '../src/test.ts'
 
 type History = { messages: { id: string; role: string; parentId: string | null }[]; activeLeafId: string; hasEarlier?: boolean; branchOnly?: boolean; pageBefore?: string }
 
+test('an ACP prompt larger than one keeper frame arrives intact and the session continues', async ({ agent, orx, project }) => {
+  const { session } = await orx.api<{ session: { id: string } }>('/api/chat/sessions', { projectId: project.id })
+  const chat = `/api/chat/sessions/${session.id}`
+  const text = `Check these rows. ${'研究'.repeat(2_800_000)} End of rows.`
+  agent.script('Check these rows.', [{ say: 'Rows received.' }])
+  await orx.api(`${chat}/message`, { text })
+  await expect.poll(() => orx.api(chat)).toMatchObject({ session: { busy: false } })
+  expect(readFileSync(orx.agentLog, 'utf8').includes(text)).toBe(true)
+  agent.script('Continue after the rows.', [{ say: 'Continuing.' }])
+  await orx.api(`${chat}/message`, { text: 'Continue after the rows.' })
+  await expect.poll(() => orx.api(chat)).toMatchObject({ session: { busy: false } })
+  const { messages } = await orx.api<History>(`${chat}/messages`)
+  expect(messages.filter(message => message.role === 'assistant')).toMatchObject([
+    { parts: expect.arrayContaining([expect.objectContaining({ text: 'Rows received.' })]) },
+    { parts: expect.arrayContaining([expect.objectContaining({ text: 'Continuing.' })]) },
+  ])
+})
+
 test('returning to an ACP agent hides its old models until the handoff is complete', async ({ agent, launchOrx }) => {
   const orx = await launchOrx({ codex: true, env: { ORX_E2E_AGENT_LOAD_MODELS: '1' } })
   await orx.onboard()

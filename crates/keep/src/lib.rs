@@ -859,6 +859,7 @@ impl AsyncWrite for KeptStdin {
         _: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
+        let buf = &buf[..buf.len().min(wire::MAX_FRAME - 1)];
         let (written, receiver) = oneshot::channel();
         if self
             .frames
