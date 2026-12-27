@@ -1,0 +1,247 @@
+diff --git a/crates/chats/src/forks.rs b/crates/chats/src/forks.rs
+index 9f423b3f..2bbcf7a9 100644
+--- a/crates/chats/src/forks.rs
++++ b/crates/chats/src/forks.rs
+@@ -207 +207,3 @@ impl Chats {
+-            native_fork_point(path.iter(), &session.harness).unzip()
++            path.iter()
++                .find_map(|message| native_fork_point(message, &session.harness))
++                .unzip()
+@@ -303,2 +305,2 @@ pub fn forks_at_message(harness: &agents::Harness) -> bool {
+-pub fn native_fork_point<'a>(
+-    newest_first: impl Iterator<Item = &'a turns::db::BranchMessage>,
++pub fn native_fork_point(
++    message: &turns::db::BranchMessage,
+@@ -307,10 +309,7 @@ pub fn native_fork_point<'a>(
+-    newest_first
+-        .filter(|message| {
+-            message.role == "assistant" && message.native_harness.as_ref() == Some(harness)
+-        })
+-        .find_map(|message| {
+-            Some((
+-                message.result_native_session_id.clone()?,
+-                message.result_native_message_id.clone()?,
+-            ))
+-        })
++    if message.role != "assistant" || message.native_harness.as_ref() != Some(harness) {
++        return None;
++    }
++    Some((
++        message.result_native_session_id.clone()?,
++        message.result_native_message_id.clone()?,
++    ))
+@@ -364,9 +362,0 @@ pub fn active_path<'a>(
+-    active_path_by(messages, leaf, |m| &m.id, |m| m.parent_id.as_deref())
+-}
+-
+-pub fn active_path_by<'a, T>(
+-    messages: &'a [T],
+-    leaf: Option<&str>,
+-    key: fn(&T) -> &str,
+-    parent_id: fn(&T) -> Option<&str>,
+-) -> Vec<&'a T> {
+@@ -374 +364 @@ pub fn active_path_by<'a, T>(
+-    let Some(mut current) = leaf.and_then(|id| earlier.find(|m| key(m) == id)) else {
++    let Some(mut current) = leaf.and_then(|id| earlier.find(|m| m.id == id)) else {
+@@ -379,2 +369,2 @@ pub fn active_path_by<'a, T>(
+-    while let Some(parent) = parent_id(current) {
+-        let found = earlier.find(|m| key(m) == parent).or_else(|| {
++    while let Some(parent) = current.parent_id.as_deref() {
++        let found = earlier.find(|m| m.id == parent).or_else(|| {
+@@ -383 +373 @@ pub fn active_path_by<'a, T>(
+-                    messages.iter().map(|m| (key(m), m)).collect();
++                    messages.iter().map(|m| (m.id.as_str(), m)).collect();
+@@ -385 +375 @@ pub fn active_path_by<'a, T>(
+-                    rows.remove(key(row));
++                    rows.remove(row.id.as_str());
+diff --git a/crates/chats/src/handoff.rs b/crates/chats/src/handoff.rs
+index 0b692da4..264490c6 100644
+--- a/crates/chats/src/handoff.rs
++++ b/crates/chats/src/handoff.rs
+@@ -307 +307 @@ fn position_for(store: &Store, session: &StoredChatSession, scan: Scan) -> Resul
+-        SWITCH_TOOL,
++        Some(SWITCH_TOOL),
+diff --git a/crates/chats/src/switch.rs b/crates/chats/src/switch.rs
+index 887a5a18..99b7a581 100644
+--- a/crates/chats/src/switch.rs
++++ b/crates/chats/src/switch.rs
+@@ -9 +9 @@ use crate::db::StoredQueuedChatMessage;
+-use crate::forks::{active_path_by, forks_at_message, native_fork_point};
++use crate::forks::{forks_at_message, native_fork_point};
+@@ -140,17 +140,20 @@ impl Chats {
+-            let rows = turns::db::branch_rows(&store, session_id)?;
+-            let mut path = active_path_by(&rows, Some(leaf), |m| &m.id, |m| m.parent_id.as_deref())
+-                .into_iter()
+-                .rev();
+-            if forks {
+-                native_fork_point(path, &agent.harness).unzip()
+-            } else {
+-                let resume = path
+-                    .find(|message| message.native_harness.as_ref() == Some(&agent.harness))
+-                    .and_then(|message| {
+-                        message
+-                            .result_native_session_id
+-                            .clone()
+-                            .or_else(|| message.base_native_session_id.clone())
+-                    });
+-                (resume, None)
+-            }
++            let snapshot = store.begin_read()?;
++            let mut point = (None, None);
++            turns::db::visit_branch_until(&store, session_id, leaf, None, |message, _| {
++                if forks {
++                    let Some((resume, at)) = native_fork_point(message, &agent.harness) else {
++                        return Ok(false);
++                    };
++                    point = (Some(resume), Some(at));
++                } else if message.native_harness.as_ref() == Some(&agent.harness) {
++                    point.0 = message
++                        .result_native_session_id
++                        .clone()
++                        .or_else(|| message.base_native_session_id.clone());
++                } else {
++                    return Ok(false);
++                }
++                Ok(true)
++            })?;
++            snapshot.commit()?;
++            point
+diff --git a/crates/store-sql/src/ancestors.rs b/crates/store-sql/src/ancestors.rs
+index 5f5f5478..a8943b44 100644
+--- a/crates/store-sql/src/ancestors.rs
++++ b/crates/store-sql/src/ancestors.rs
+@@ -143,0 +144,30 @@ pub fn chat_ancestor_page(
++
++pub fn native_ancestor_page<T: diesel::QueryableByName<Sqlite> + 'static>(
++    conn: &mut diesel::SqliteConnection,
++    session: &str,
++    leaf: &str,
++    tool: Option<&str>,
++    limit: i64,
++) -> QueryResult<Vec<T>> {
++    use diesel::sql_types::Nullable;
++    diesel::sql_query(
++        "WITH RECURSIVE chain(id, parent_id, role, base_native_session_id,
++             result_native_session_id, result_native_message_id, native_harness, possible, depth) AS (
++            SELECT NULL, ?, NULL, NULL, NULL, NULL, NULL, 0, 0
++            UNION ALL
++            SELECT m.id, m.parent_id, m.role, m.base_native_session_id,
++                   m.result_native_session_id, m.result_native_message_id, m.native_harness,
++                   CASE WHEN ? IS NULL THEN 0 ELSE json_array_length(m.parts_json) <> 1
++                        OR json_extract(m.parts_json, '$[0].tool') IS ? END, chain.depth + 1
++            FROM chain JOIN chat_messages m ON m.id = chain.parent_id
++            WHERE m.session_id = ? AND chain.depth < ?
++        )
++        SELECT * FROM chain WHERE depth > 0 ORDER BY depth",
++    )
++    .bind::<Text, _>(leaf)
++    .bind::<Nullable<Text>, _>(tool)
++    .bind::<Nullable<Text>, _>(tool)
++    .bind::<Text, _>(session)
++    .bind::<BigInt, _>(limit)
++    .load(conn)
++}
+diff --git a/crates/store-sql/src/lib.rs b/crates/store-sql/src/lib.rs
+index 99e17d4e..26566c45 100644
+--- a/crates/store-sql/src/lib.rs
++++ b/crates/store-sql/src/lib.rs
+@@ -14 +14,3 @@ pub use admin::{
+-pub use ancestors::{ancestors, ancestors_within, chat_ancestor_page, Ancestors, ChatAncestor};
++pub use ancestors::{
++    ancestors, ancestors_within, chat_ancestor_page, native_ancestor_page, Ancestors, ChatAncestor,
++};
+diff --git a/crates/turns/src/db/turns.rs b/crates/turns/src/db/turns.rs
+index fbc7ecaa..e04cb974 100644
+--- a/crates/turns/src/db/turns.rs
++++ b/crates/turns/src/db/turns.rs
+@@ -516 +516 @@ impl MessageWrites<'_> {
+-#[derive(Queryable, Selectable)]
++#[derive(Queryable, QueryableByName, Selectable)]
+@@ -527,0 +528,8 @@ pub struct BranchMessage {
++#[derive(QueryableByName)]
++struct NativeAncestor {
++    #[diesel(embed)]
++    message: BranchMessage,
++    #[diesel(sql_type = Bool)]
++    possible: bool,
++}
++
+@@ -532 +540 @@ pub fn visit_branch_until(
+-    tool: &str,
++    tool: Option<&str>,
+@@ -537,3 +545,7 @@ pub fn visit_branch_until(
+-    let possible_tool = json_array_length(m::parts_json)
+-        .ne(1)
+-        .or(json_extract_string(m::parts_json, "$[0].tool").is(tool));
++    let possible_tool = diesel::dsl::case_when(
++        tool.is_some().into_sql::<Bool>(),
++        json_array_length(m::parts_json)
++            .ne(1)
++            .or(json_extract_string(m::parts_json, "$[0].tool").is(tool.unwrap_or_default())),
++    )
++    .otherwise(false.into_sql::<Bool>());
+@@ -543,5 +555,12 @@ pub fn visit_branch_until(
+-    let mut seen = std::collections::HashSet::new();
+-    let mut next = Some(leaf.to_owned());
+-    while let Some(id) = next {
+-        if !seen.insert(id.clone()) {
+-            break;
++    let first = rows
++        .filter(m::id.eq(leaf))
++        .first(&mut *store.conn())
++        .optional()?;
++    let Some((message, possible)) = first else {
++        let fallback = rows
++            .order((m::created_at.desc(), store_sql::rowid(m::table).desc()))
++            .load(&mut *store.conn())?;
++        for (message, possible) in fallback {
++            if visit(&message, possible)? {
++                break;
++            }
+@@ -549,14 +568,19 @@ pub fn visit_branch_until(
+-        let row = rows
+-            .filter(m::id.eq(id))
+-            .first(&mut *store.conn())
+-            .optional()?;
+-        let Some((message, possible)) = row else {
+-            if seen.len() == 1 {
+-                let fallback = rows
+-                    .order((m::created_at.desc(), store_sql::rowid(m::table).desc()))
+-                    .load(&mut *store.conn())?;
+-                for (message, possible) in fallback {
+-                    if visit(&message, possible)? {
+-                        break;
+-                    }
+-                }
++        return Ok(());
++    };
++    if visit(&message, possible)? {
++        return Ok(());
++    }
++    let mut seen = std::collections::HashSet::from([message.id]);
++    let mut next = message.parent_id;
++    let mut limit = 32;
++    while let Some(id) = next.take() {
++        let page = store_sql::native_ancestor_page::<NativeAncestor>(
++            &mut store.conn(),
++            session,
++            &id,
++            tool,
++            limit,
++        )?;
++        for NativeAncestor { message, possible } in page {
++            if seen.contains(&message.id) || visit(&message, possible)? {
++                return Ok(());
+@@ -564,4 +588,2 @@ pub fn visit_branch_until(
+-            break;
+-        };
+-        if visit(&message, possible)? {
+-            break;
++            seen.insert(message.id);
++            next = message.parent_id;
+@@ -569 +591 @@ pub fn visit_branch_until(
+-        next = message.parent_id;
++        limit = (limit * 4).min(super::links::BRANCH_PAGE as i64);
+@@ -574 +596 @@ pub fn visit_branch_until(
+-pub fn branch_rows(store: &Store, session: &str) -> Result<Vec<BranchMessage>> {
++fn branch_rows(store: &Store, session: &str) -> Result<Vec<BranchMessage>> {
