@@ -225,28 +225,6 @@ pub fn branch_message_ids(store: &Store, leaf: &str, session_id: &str) -> Result
     .collect())
 }
 
-fn read_branch<T>(
-    leaf: &str,
-    mut read: impl FnMut(&str) -> QueryResult<Option<T>>,
-    mut parent: impl FnMut(&T) -> Option<&str>,
-) -> QueryResult<Vec<T>> {
-    let mut seen = HashSet::new();
-    let mut path = Vec::new();
-    let mut next = Some(leaf.to_owned());
-    while let Some(id) = next {
-        if !seen.insert(id.clone()) {
-            break;
-        }
-        let Some(row) = read(&id)? else {
-            break;
-        };
-        next = parent(&row).map(str::to_owned);
-        path.push(row);
-    }
-    path.reverse();
-    Ok(path)
-}
-
 pub fn branch_messages_until(
     store: &Store,
     session: &str,
@@ -255,69 +233,89 @@ pub fn branch_messages_until(
 ) -> Result<Vec<super::StoredChatMessage>> {
     use super::schema::chat_messages as m;
     store.conn().transaction(|conn| {
-        Ok(read_branch(
-            leaf,
-            |id| {
-                m::table
-                    .find(id)
-                    .filter(m::session_id.eq(session))
-                    .select(super::StoredChatMessage::as_select())
-                    .first(conn)
-                    .optional()
-            },
-            |row| {
-                if stop(row) {
-                    None
-                } else {
-                    row.parent_id.as_deref()
-                }
-            },
-        )?)
+        let mut seen = HashSet::new();
+        let mut path = Vec::new();
+        let mut next = Some(leaf.to_owned());
+        while let Some(id) = next {
+            if !seen.insert(id.clone()) {
+                break;
+            }
+            let Some(row) = m::table
+                .find(id)
+                .filter(m::session_id.eq(session))
+                .select(super::StoredChatMessage::as_select())
+                .first(conn)
+                .optional()?
+            else {
+                break;
+            };
+            next = if stop(&row) {
+                None
+            } else {
+                row.parent_id.clone()
+            };
+            path.push(row);
+        }
+        path.reverse();
+        Ok(path)
     })
 }
 
-pub fn long_branch_user_ids_until(
+const BRANCH_PAGE: usize = 256;
+
+pub fn branch_metadata_until(
     store: &Store,
     session: &str,
     leaf: &str,
-    threshold: usize,
     mut stop: impl FnMut(&str) -> bool,
-) -> Result<Option<Vec<String>>> {
-    use super::schema::chat_messages as m;
-    store.conn().transaction(|conn| {
-        let messages = m::table.filter(m::session_id.eq(session));
-        if messages
-            .select(m::created_at)
-            .offset(threshold as i64)
-            .first::<i64>(conn)
-            .optional()?
-            .is_none()
-        {
-            return Ok(None);
+) -> Result<Vec<store_sql::ChatAncestor>> {
+    let mut conn = store.conn();
+    let mut path = Vec::new();
+    let mut seen = HashSet::new();
+    let mut next = Some(leaf.to_owned());
+    'pages: while let Some(id) = next {
+        let page = store_sql::chat_ancestor_page(&mut conn, session, &id, BRANCH_PAGE as i64)?;
+        next = page.last().and_then(|row| row.parent_id.clone());
+        for row in page {
+            if !seen.insert(row.id.clone()) {
+                break 'pages;
+            }
+            let done = row.is_user && stop(&row.id);
+            path.push(row);
+            if done {
+                break 'pages;
+            }
         }
-        let path = read_branch(
-            leaf,
-            |id| {
-                messages
-                    .filter(m::id.eq(id))
-                    .select((m::id, m::parent_id, m::role.eq("user")))
-                    .first::<(String, Option<String>, bool)>(conn)
-                    .optional()
-            },
-            |(id, parent, user)| {
-                if *user && stop(id) {
-                    None
-                } else {
-                    parent.as_deref()
-                }
-            },
-        )?;
-        let users: Vec<_> = path
+    }
+    path.reverse();
+    Ok(path)
+}
+
+pub fn load_branch_messages(
+    store: &Store,
+    session: &str,
+    path: &[store_sql::ChatAncestor],
+) -> Result<Vec<super::StoredChatMessage>> {
+    use super::schema::chat_messages as m;
+    let mut conn = store.conn();
+    let mut messages = Vec::with_capacity(path.len());
+    for chunk in path.chunks(BRANCH_PAGE) {
+        let mut rows: HashMap<_, _> = m::table
+            .filter(m::id.eq_any(chunk.iter().map(|row| &row.id)))
+            .select(super::StoredChatMessage::as_select())
+            .load(&mut *conn)?
             .into_iter()
-            .filter_map(|(id, _, user)| user.then_some(id))
+            .map(|row| (row.id.clone(), row))
             .collect();
-        Ok((users.len() > threshold).then_some(users))
-    })
+        for row in chunk {
+            let message = rows
+                .remove(&row.id)
+                .filter(|message| message.session_id == session)
+                .ok_or_else(|| system::error::anyhow!("chat branch message unavailable"))?;
+            messages.push(message);
+        }
+    }
+    Ok(messages)
 }
 
 pub fn foreign_message_harnesses(

@@ -436,16 +436,8 @@ pub fn effective_bootstrap_context(
     ) else {
         return Ok(None);
     };
-    if let Some(index) =
-        handoff::oversized_request_index(store, parent, leaf, handoff::budget(None))?
-    {
-        return Ok(side_chat_prompt(parent, index));
-    }
-    let messages = turns::db::branch_messages_until(store, parent, leaf, |_| false)?;
-    if messages.is_empty() {
-        return Err(anyhow!("side chat parent context is unavailable"));
-    }
-    Ok(side_chat_context(parent, &messages))
+    let snapshot = handoff::branch_snapshot(store, parent, leaf)?;
+    Ok(side_chat_prompt(parent, snapshot))
 }
 
 fn side_chat_session(store: &Store, parent: &StoredChatSession) -> Result<StoredChatSession> {

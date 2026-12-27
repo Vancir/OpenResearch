@@ -66,26 +66,33 @@ fn write_inputs(text: &mut String, parts: &[WirePart]) {
     }
 }
 
-pub fn oversized_request_index(
-    store: &Store,
-    parent: &str,
-    leaf: &str,
-    bytes: usize,
-) -> Result<Option<String>> {
-    let separators = " :\n\n\n".len();
-    let threshold = bytes / (delegation::REF_LEN + separators);
+pub fn branch_snapshot(store: &Store, parent: &str, leaf: &str) -> Result<String> {
+    let bytes = budget(None);
+    let read = store.begin_read()?;
     let mut minimum = 0;
     let mut index_bytes = 0;
-    let users = turns::db::long_branch_user_ids_until(store, parent, leaf, threshold, |id| {
+    let path = turns::db::branch_metadata_until(store, parent, leaf, |id| {
         let len = id.len().min(delegation::REF_LEN);
-        minimum += len + separators;
+        minimum += len + " :\n\n\n".len();
         index_bytes += len + 1;
         index_bytes - 1 > bytes
     })?;
-    let Some(users) = users else {
-        return Ok(None);
-    };
-    Ok((minimum > bytes).then(|| request_index(users.iter().map(String::as_str), leaf, bytes)))
+    if path.is_empty() {
+        return Err(system::error::anyhow!(
+            "side chat parent context is unavailable"
+        ));
+    }
+    if minimum > bytes {
+        read.commit()?;
+        let users = path
+            .iter()
+            .filter(|row| row.is_user)
+            .map(|row| row.id.as_str());
+        return Ok(request_index(users, leaf, bytes));
+    }
+    let messages = turns::db::load_branch_messages(store, parent, &path)?;
+    read.commit()?;
+    Ok(snapshot(&messages, bytes))
 }
 
 fn request_index<'a>(users: impl Iterator<Item = &'a str>, leaf: &str, bytes: usize) -> String {

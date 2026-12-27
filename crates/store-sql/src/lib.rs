@@ -10,7 +10,7 @@ mod nodes;
 pub use admin::{
     applied_migrations, begin_immediate, checkpoint, configure, restore_flush, skip_flush, use_wal,
 };
-pub use ancestors::{ancestors, ancestors_within, Ancestors};
+pub use ancestors::{ancestors, ancestors_within, chat_ancestor_page, Ancestors, ChatAncestor};
 pub use fragment::{bound_text, fragment, Fragment};
 pub use functions::*;
 pub use literal::{literal, none_of};
