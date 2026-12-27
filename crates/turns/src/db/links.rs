@@ -179,20 +179,38 @@ pub fn message_native_ids(
 
 const PROMPT_PART_JSONB: &str = "\x47type\x67prompt";
 
-pub(super) fn with_prompts(
-    session_id: &str,
-) -> chat_messages::BoxedQuery<'_, diesel::sqlite::Sqlite> {
+fn prompt_candidates(session_id: &str) -> chat_messages::BoxedQuery<'_, diesel::sqlite::Sqlite> {
     chat_messages::table
         .filter(chat_messages::session_id.eq(session_id))
         .filter(store_sql::contains_text(
             chat_messages::parts_json,
             "prompt",
         ))
-        .filter(store_sql::contains_text(
-            chat_messages::parts_json,
-            PROMPT_PART_JSONB,
-        ))
         .into_boxed()
+}
+
+pub(super) fn with_prompts(
+    session_id: &str,
+) -> chat_messages::BoxedQuery<'_, diesel::sqlite::Sqlite> {
+    prompt_candidates(session_id).filter(store_sql::contains_text(
+        chat_messages::parts_json,
+        PROMPT_PART_JSONB,
+    ))
+}
+
+pub(crate) fn assistant_prompt_candidates(
+    store: &Store,
+    session_id: &str,
+) -> Result<Vec<super::StoredChatMessage>> {
+    let mut candidates = prompt_candidates(session_id)
+        .filter(chat_messages::role.eq("assistant"))
+        .select((
+            super::StoredChatMessage::as_select(),
+            store_sql::rowid(chat_messages::table),
+        ))
+        .load::<(super::StoredChatMessage, i64)>(&mut *store.conn())?;
+    candidates.sort_unstable_by_key(|(message, rowid)| (message.created_at, *rowid));
+    Ok(candidates.into_iter().map(|(message, _)| message).collect())
 }
 
 pub fn has_prompts(store: &Store, session_id: &str) -> Result<bool> {
