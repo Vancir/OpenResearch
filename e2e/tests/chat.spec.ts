@@ -31,6 +31,21 @@ test('a reply streams in as the agent writes it and is still there after a reloa
   })
 })
 
+test('a long unbroken reply keeps its text and subsequent email links', async ({ page, project, agent }) => {
+  const prompt = 'Show the sequence and the contact.'
+  const sequence = 'ACGT'.repeat(48 * 1024)
+  const address = 'lab+results@example.org'
+  agent.script(prompt, [{ say: sequence }, { hold: 'sequence' }, { say: ' Contact ' + address + '.' }])
+  await project.open(page)
+  await send(page, prompt)
+  await agent.reached('sequence')
+  const paragraph = page.locator('.chat-thread p')
+  await expect(paragraph).toHaveText(sequence)
+  agent.release('sequence')
+  await expect(paragraph).toHaveText(sequence + ' Contact ' + address + '.')
+  await expect(paragraph.getByRole('link', { name: address })).toHaveAttribute('href', 'mailto:' + address)
+})
+
 test('a send confirmed while another chat is open leaves an identical follow-up free to run', async ({ page, project, agent }) => {
   agent.script('Begin the run.', [{ say: 'Ready.' }])
   await project.open(page)
