@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::sync::{Mutex, PoisonError};
 
 use diesel::prelude::*;
-use store::{ReadVersion, Store};
+use store::{BranchScope, Store};
 use system::error::Result;
 
 use super::links::{load_branch_messages, walk_branch_until, BRANCH_PAGE};
@@ -11,7 +11,7 @@ const MAX_VISITED: usize = 8192;
 const MAX_CONTINUATIONS: usize = 8;
 
 struct Continuation {
-    version: ReadVersion,
+    scope: BranchScope,
     session: String,
     leaf: String,
     cursor: String,
@@ -40,11 +40,11 @@ pub fn transcript_page(
     limit: usize,
 ) -> Result<(Vec<super::StoredChatMessage>, bool)> {
     use super::schema::chat_messages as m;
-    let version = store.read_version()?;
+    let scope = store.branch_scope()?;
     let resume = before.and_then(|cursor| {
         let mut recent = CONTINUATIONS.lock().unwrap_or_else(PoisonError::into_inner);
         let index = recent.iter().position(|entry| {
-            entry.version == version
+            entry.scope == scope
                 && entry.session == session
                 && Some(entry.leaf.as_str()) == leaf
                 && entry.cursor == cursor
@@ -119,7 +119,7 @@ pub fn transcript_page(
         if let (Some(leaf), Some(first)) = (leaf, messages.first()) {
             seen.remove(&first.id);
             Continuation {
-                version,
+                scope,
                 session: session.to_owned(),
                 leaf: leaf.to_owned(),
                 cursor: first.id.clone(),

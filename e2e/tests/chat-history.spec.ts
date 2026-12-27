@@ -133,11 +133,16 @@ test('MCP read pages backward only along the active branch', async ({ orx, proje
   expect(page(3)).toContain("The message is not on this chat's active branch.")
   expect(page(4)).toEqual(page(0))
   await orx.api(`${chat}/branch`, { leafId: original[3]!.id })
-  const changed = await read('Continue after switching branches.', [cursor, undefined, original[2]!.id])
+  const changed = await read('Continue after switching branches.', [cursor, undefined, original[2]!.id, undefined])
   expect(changed(0)).toContain("The message is not on this chat's active branch.")
   expect(changed(1)).toMatch(/First attempt\.[\s\S]*Discarded result\./)
   expect(changed(1)).not.toContain('Verified result.')
   expect(changed(2)).toEqual(page(1))
+  expect(changed(3)).toEqual(changed(1))
+  await orx.api(chat, undefined, 'DELETE')
+  const deleted = await read('Try the saved cursor after deletion.', [original[2]!.id, undefined])
+  expect(deleted(0)).toContain('is missing or ambiguous')
+  expect(deleted(1)).toContain(`No chat \`${chatId}\` exists.`)
 })
 
 test('long chat opens at the latest turn, loads older messages on scroll and exports the entire conversation', async ({ page, project, agent, orx }) => {
