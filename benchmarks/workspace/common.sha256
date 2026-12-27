@@ -12,4 +12,3 @@ c4f24eb53324d13bf2d4847a0617721d76ab08a98fe2d59f78909bc19cdf0651  crates/turns/s
 635dc6c003633260f08c572f15a000ecff6cf833b31376bbc9b9bf17d89baee7  crates/agents-acp/src/driver/events.rs
 93efcc313eae1b128ab6d866b83f91eae774c554728fc102c16017808307a48c  crates/turns/src/sink.rs
 af04b3c9a3ac6a17e8a8fddda8c7cfd2508f16111f8e9eb098fdae647dbf2d3b  crates/store/src/open.rs
-caebc877346f4b912825192cdfeeda34005de532ac26036d59a9d2935da6920d  crates/chats/src/handoff.rs

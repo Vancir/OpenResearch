@@ -45,11 +45,11 @@ for key in next current; do
   fi
   sha256sum -c "benchmarks/workspace/$key.sha256"
   cp crates/turns/src/answer.rs "$work/"
-  cp crates/chats/src/{playbook,lib}.rs "$work/"
+  cp crates/chats/src/{playbook,lib,handoff}.rs "$work/"
   node benchmarks/workspace/probes.mjs "$key"
   node benchmarks/workspace/measure.mjs "$key"
   nice -n 10 cargo build --release --locked --offline --bin orx --bin orx-host
-  cp "$work"/{playbook,lib}.rs crates/chats/src/
+  cp "$work"/{playbook,lib,handoff}.rs crates/chats/src/
   cp "$work/answer.rs" crates/turns/src/
   sha256sum -c "benchmarks/workspace/$key.sha256"
   mkdir "$key"

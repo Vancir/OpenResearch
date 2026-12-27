@@ -1,3 +1,5 @@
 48f3630e42394d527e32244d15e8cd290003162952b80ca6e5445805163129fc  crates/chats/src/playbook.rs
 fc8f1c2146e8e5b38c364df3725bd4b5c03d070fbe3441c8ce6f6e25c5f12179  crates/projects/src/git.rs
 3659f0b2f485d0b83b61c02434beaf0df670f8af6b81d5784abbbf551114bf07  crates/projects/src/lib.rs
+75e261dea018d46cc7f0e5fb407966932560f3715be710a74060e67a64035fc8  crates/chats/src/handoff.rs
+d5eb5ca4bf4b5a077649e27b1717295c8ffe407901195237f87eb9b945cb7ee1  crates/turns/src/db/history.rs

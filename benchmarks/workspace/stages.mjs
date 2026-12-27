@@ -135,16 +135,6 @@ impl From<MeasuredInput> for String {
     fn from(input:MeasuredInput)->String {input.0}
 }
 `)
-const check='unconfirmed.insert(turns::db::unconfirmed_chat_replies(store, &session.id)?)'
-replace('crates/chats/src/handoff.rs',check,`{
-    let start=system::clock::handoff_ns();
-    let rows=turns::db::unconfirmed_chat_replies(store,&session.id)?;
-    let stop=system::clock::handoff_ns();
-    if matches!(scan,Scan::Position) {
-        eprintln!("REPLIES {} [{},{},{}]",session.id,start,stop,rows.len());
-    }
-    unconfirmed.insert(rows)
-}`)
 const state='let prepared = handoff::prepare_context(owners, &store, &session, &turn, workspace);'
 replace('crates/chats/src/lib.rs',state,`eprintln!("STORED_INPUT {} {}",session_id,turn.prepared_input.len());
         `+state)

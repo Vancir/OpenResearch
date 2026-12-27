@@ -15,7 +15,7 @@ const {startOutside}=await import(resolve('e2e/src/outside.ts'))
 const {startOrx}=await import(resolve('e2e/src/orx.ts'))
 const hash=data=>createHash('sha256').update(data).digest('hex')
 const report=data=>console.log((small?'SMOKE ':'::orx:: ')+JSON.stringify(data))
-const rounds=small?1:12
+const rounds=small?1:6
 const median=values=>{const sorted=values.toSorted((a,b)=>a-b);return (sorted[Math.floor(values.length/2)]+sorted[Math.ceil(values.length/2)-1])/2}
 function since(file,offset){
  const fd=openSync(file,'r')
@@ -52,8 +52,8 @@ const reply='A reply with the word prompt.'
 function record(step,row){
  console.log(small?'SMOKE_TURN':'TURN',JSON.stringify(row))
  const m={}
- for(const field of ['prompt','book','throughLaunch','finish']){
-  if(field==='throughLaunch'&&row.mode!=='warm')continue
+ for(const field of ['prompt','throughLaunch','finish','checkMs','announceCheckMs']){
+  if(field!=='prompt'&&row.mode!=='warm')continue
   if(field==='finish'&&(row.mode!=='warm'||!['wide','split'].includes(row.name)))continue
   const id=[row.name,row.mode,field].join('_')
   const metric=row.key+'_'+id
@@ -162,11 +162,22 @@ async function visit(fixture,name,key,j,previous){
  assert([...dbBefore,...dbAfter].every(n=>Number.isSafeInteger(n)&&n>=0))
  const [queries,sqlNs,fullTurns,inputBytes]=delta(dbStart,dbClient)
  const replies=server.filter(s=>s.startsWith('REPLIES '+id+' ')).map(s=>JSON.parse(s.slice(('REPLIES '+id+' ').length)))
- const checkMs=replies.reduce((ms,[a,b])=>ms+(b-a)/1e6,0)
+ const elapsed=rows=>rows.reduce((ms,[a,b])=>ms+(b-a)/1e6,0)
+ const position=replies.filter(([, , ,switching])=>!switching)
+ const display=replies.filter(([, , ,switching])=>switching)
+ const inStage=(rows,i)=>rows.filter(([a,b])=>a>=admit[i]&&b<=admit[i+1])
+ for(const [a,b,count,switching,narrow] of replies){
+  assert(a<=b&&count>=0)
+  assert.equal(typeof switching,'boolean')
+  if(narrow)assert.equal(key,'next')
+ }
+ const checkMs=elapsed(inStage(position,2))
+ const announceCheckMs=elapsed(inStage(display,6))
+ const switchMs=elapsed(display)
  const preparedBytes=await single('STORED_INPUT')
  assert.equal(preparedBytes,Buffer.byteLength(input[0].text))
  const breakdown={
-  dbBefore,dbAfter,queries,sqlMs:sqlNs/1e6,fullTurns,inputBytes,replies,checkMs,preparedBytes,
+  dbBefore,dbAfter,queries,sqlMs:sqlNs/1e6,fullTurns,inputBytes,replies,checkMs,announceCheckMs,switchMs,preparedBytes,
   ...durations(files,['checkout','render','lockWait','playbook','install','exclude']),
   ...durations([timing.submit,...admit,timing.released],['prepare','session','input','context','reserve','appendCommit','touch','announce','launch']),
   lockHold:(files.at(-1)-files[3])/1e6,files,admit

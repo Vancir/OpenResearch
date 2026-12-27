@@ -20,7 +20,7 @@ timeline('crates/chats/src/playbook.rs','FILES',[
  'let _guard = AGENT_FILES_LOCK',
  'let current = std::fs::read(&playbook)',
  'projects::skills::install_into(&workdir, session_skills_dir)?;',
- 'exclude_agent_files('+ (process.argv[2]==='next'?'&common_git_dir':'Path::new(&project.repo_path)')+');',
+ 'exclude_agent_files(&common_git_dir);',
  'let _ = system::paths::create_dir_all(&projects::artifacts::dir(project));',
 ],'session_id')
 timeline('crates/chats/src/lib.rs','ADMIT',[
@@ -33,3 +33,23 @@ timeline('crates/chats/src/lib.rs','ADMIT',[
  'self.emit(ChatEvent::ChatSession {\n            session: Box::new(session_json(&session, true)),\n        });\n        guard.announce(delegator);',
  'let launched = launching.launch(start)?;'
 ],'session_id')
+
+const file='crates/chats/src/handoff.rs'
+const narrow=process.argv[2]==='next'
+const src=readFileSync(file,'utf8')
+const calls=narrow?[
+ 'turns::db::unconfirmed_chat_replies(store, &session.id, Some(&message.id))?',
+ /turns::db::unconfirmed_chat_replies\(\s*store,\s*&session.id,\s*None,\s*\)\?/
+]:['turns::db::unconfirmed_chat_replies(store, &session.id)?']
+let body=src
+for(const [i,call] of calls.entries()){
+ assert.equal(body.split(call).length,2)
+ body=body.replace(call,query=>`{
+    let start=system::clock::handoff_ns();
+    let rows=${query};
+    let stop=system::clock::handoff_ns();
+    eprintln!("REPLIES {} [{},{},{},{},${narrow&&i===0}]",session.id,start,stop,rows.len(),matches!(scan,Scan::Switch));
+    rows
+ }`)
+}
+writeFileSync(file,body)

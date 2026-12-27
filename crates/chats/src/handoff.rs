@@ -298,6 +298,7 @@ fn position_for(store: &Store, session: &StoredChatSession, scan: Scan) -> Resul
         return Ok(Position::default());
     };
     let snapshot = store.begin_read()?;
+    let mut first_reply = true;
     let mut unconfirmed = None;
     let mut position = Position::default();
     turns::db::visit_branch_until(
@@ -317,10 +318,17 @@ fn position_for(store: &Store, session: &StoredChatSession, scan: Scan) -> Resul
                 && (session.native_fork_at.is_none()
                     || message.result_native_message_id == session.native_fork_at)
             {
-                let replies = match &unconfirmed {
-                    Some(replies) => replies,
-                    None => {
-                        unconfirmed.insert(turns::db::unconfirmed_chat_replies(store, &session.id)?)
+                let replies = if first_reply {
+                    first_reply = false;
+                    &turns::db::unconfirmed_chat_replies(store, &session.id, Some(&message.id))?
+                } else {
+                    match &unconfirmed {
+                        Some(replies) => replies,
+                        None => unconfirmed.insert(turns::db::unconfirmed_chat_replies(
+                            store,
+                            &session.id,
+                            None,
+                        )?),
                     }
                 };
                 if !replies.contains(&message.id) {
