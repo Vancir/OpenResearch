@@ -1,0 +1,38 @@
+        use futures::StreamExt;
+        futures::stream::iter(agents_shared::lifecycle::pick_idle(policy, &ages))
+            .filter_map(|(index, _)| {
+                let (slot, client, since) = idle[index].clone();
+                async move {
+                    if *client.idle_since.lock().unwrap() != Some(since)
+                        || client.awaiting_permission()
+                    {
+                        return None;
+                    }
+                    match client.inspect_command().await {
+                        Ok(false) => {}
+                        Ok(true) => return None,
+                        Err(error) => {
+                            eprintln!("orx up: {error}");
+                            return None;
+                        }
+                    }
+                    let mut saved = slot.try_lock_owned().ok()?;
+                    if saved
+                        .as_ref()
+                        .is_some_and(|current| Arc::ptr_eq(current, &client))
+                        && *client.idle_since.lock().unwrap() == Some(since)
+                        && !client.awaiting_permission()
+                        && !client.delegated.running_a_terminal()
+                    {
+                        saved.take();
+                        Some((saved, client))
+                    } else {
+                        None
+                    }
+                }
+            })
+            .for_each_concurrent(4, |(saved, client)| async move {
+                client.end(Stop::Shutdown(true)).await;
+                drop(saved);
+            })
+            .await;
