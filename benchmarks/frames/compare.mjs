@@ -1,0 +1,317 @@
+import assert from 'node:assert/strict'
+import {createRequire} from 'node:module'
+import {resolve} from 'node:path'
+import {readFileSync,writeFileSync,renameSync,cpSync,mkdtempSync,existsSync,rmSync,statSync} from 'node:fs'
+import {setTimeout as delay} from 'node:timers/promises'
+
+const small=process.argv.includes('--smoke')
+process.env.ORX_E2E_BINARY??=resolve('next/orx')
+
+process.env.TEST_PARALLEL_INDEX='36'
+const {chromium}=createRequire(resolve('e2e/package.json'))('@playwright/test')
+const {startAgentScripts}=await import(resolve('e2e/src/agent.ts'))
+const {startOutside}=await import(resolve('e2e/src/outside.ts'))
+const browser=await chromium.launch()
+const harness=mkdtempSync(resolve('e2e','.frames-'))
+cpSync('e2e/src',harness,{recursive:true})
+const agentFile=resolve(harness,'fake-agent.ts')
+let code=readFileSync(agentFile,'utf8')
+function replace(key,value){
+ assert.equal(code.split(key).length,2,key)
+ code=code.replace(key,()=>value)
+}
+const chunks=small?96:160
+const pace=small?25:42
+function steps(token,role='Witness'){
+ return Array.from({length:chunks},(_,i)=>{
+  const begin=role+' '+token+' part '+String(i).padStart(3,'0')+'. '
+  return {say:begin+'sample '.repeat(20).slice(0,127-begin.length)+'.',pace:i?pace:0}
+ })
+}
+const cpu=()=>{
+ if(process.platform!=='linux')return null
+ const stat=readFileSync('/proc/'+orx.pid()+'/stat','utf8')
+ return stat.slice(stat.lastIndexOf(')')+2).split(' ').slice(11,15).map(Number)
+}
+function stats(values){
+ assert(values.length&&values.every(Number.isFinite))
+ const a=values.toSorted((x,y)=>x-y),q=p=>a[Math.ceil(p*a.length)-1]
+ return {n:a.length,p50:q(.5),p95:q(.95),p99:q(.99),max:a.at(-1)}
+}
+function gaps(times){
+ return times.slice(1).map((t,i)=>t-times[i])
+}
+const say="if ('say' in step) update("
+const steer='if (turn) return steer(request, sessionId, text)'
+replace(steer,steer+'\n  if(log)appendFileSync(log,"ACTIVE "+JSON.stringify({pid:process.pid,sessionId,text})+"\\n")')
+replace(say,"if ('pace' in step)await new Promise(done=>setTimeout(done,step.pace))\n      "+say)
+replace("if ('say' in step) update(",`if (step.child) {
+        const sub=spawn('/bin/cat',[],{detached:true,stdio:['pipe','ignore','ignore']})
+        childPipes.push(sub.stdin)
+        await once(sub,'spawn')
+      }
+      if ('say' in step) update(`)
+writeFileSync(agentFile,"import {spawn} from 'node:child_process'\nimport {once} from 'node:events'\nconst childPipes=[]\n"+code)
+const orxFile=resolve(harness,'orx.ts')
+const original=readFileSync(orxFile,'utf8')
+const rootCode="realpathSync(mkdtempSync('/tmp/orx-e2e-'))"
+assert.equal(original.split(rootCode).length,2)
+writeFileSync(orxFile,original.replace(rootCode,"realpathSync(process.env.ORX_CHECK_ROOT!)"))
+const {startOrx}=await import(resolve(harness,'orx.ts'))
+const agent=await startAgentScripts(),outside=await startOutside()
+const route='/api/chat/sessions/'
+const report=value=>console.log((small?'SMOKE ':'::orx:: ')+JSON.stringify(value))
+const median=a=>{const b=a.toSorted((x,y)=>x-y);return (b[Math.floor(b.length/2)]+b[Math.floor((b.length-1)/2)])/2}
+let orx,project,step=0
+const metrics={}
+const create=async()=>route+(await orx.api('/api/chat/sessions',{projectId:project.id})).session.id
+async function idle(path){
+ for(let n=0;n<1000;n++){
+  if(!(await orx.api(path)).session.busy)return
+  await delay(20)
+ }
+ throw Error('busy '+path)
+}
+function watch(){
+ const Socket=window.WebSocket
+ window.WebSocket=class extends Socket{
+  constructor(...args){
+   super(...args)
+   this.addEventListener('message',event=>{
+    const r=window.frameTest
+    if(!r||typeof event.data!=='string'||!event.data.includes('chat.message'))return
+    const now=performance.timeOrigin+performance.now()
+    const {data,event:name,id:subscription}=JSON.parse(event.data)
+    if(!name?.startsWith('chat.message')||data.sessionId!==r.id||data.message.role!=='assistant')return
+    const chunk=data.message.parts.map(p=>p.text??'').join('')
+    if(!r.ws&&!chunk.startsWith(r.label))return
+    r.ws??=now
+    if(name==='chat.message.append'&&(r.message!==data.message.id||r.subscription!==subscription))r.mismatch=true
+    r.message=data.message.id
+    r.subscription=subscription
+    r.bytes+=new TextEncoder().encode(event.data).length
+    const prior=r.text.length
+    r.text=(name==='chat.message.append'?r.text:'')+chunk
+    if(r.text.length>prior)r.wires.push(now)
+    r.frames++
+    if(r.text.length<prior||!r.answer.startsWith(r.text))r.mismatch=true
+    if(r.text===r.answer)r.wireFull??=now
+    if(data.message.completedAt!=null)r.closed=now
+   })
+  }
+ }
+}
+function observe({answer,label,id,long}){
+ const r=window.frameTest={answer,label,id,frames:0,bytes:0,text:'',wires:[],draw:[]}
+ const time=()=>performance.timeOrigin+performance.now()
+ const target=()=>[...document.querySelectorAll('.chat-thread p')].findLast(p=>p.textContent.startsWith(label))
+ window.addEventListener('keydown',function start(e){
+  if(e.key!=='Enter'||!e.isTrusted)return
+  window.removeEventListener('keydown',start,true)
+  r.enter=time()
+  const observer=new MutationObserver(()=>{
+   const node=target()
+   if(node)r.dom??=time()
+   if(node?.textContent===answer){r.domFull=time();observer.disconnect()}
+  })
+  observer.observe(document.querySelector('.chat-thread'),{childList:true,subtree:true,characterData:true})
+  const frame=()=>{
+   const p=target()
+   if(r.done&&time()-r.done>=1000){r.finished=true;return}
+   if(p&&p.checkVisibility()){
+    const b=p.getBoundingClientRect(),a=p.closest('.chat-thread').getBoundingClientRect()
+    const top=Math.max(0,a.top),bottom=Math.min(innerHeight,a.bottom)
+    r.bounds=[top,bottom,b.top,b.bottom]
+    if(b.height>0&&b.width>0&&(long?b.bottom>top&&b.top<bottom:b.top>=top&&b.bottom<=bottom)){
+     r.first??=time()
+     if(p.textContent.length!==r.draw.at(-1)?.[1])r.draw.push([time(),p.textContent.length])
+     if(p.textContent===answer){
+      if(r.full)r.done??=time()
+      else r.full=time()
+      if(!long&&r.done){r.finished=true;return}
+      if(long){
+       const node=p.lastChild
+       if(node?.nodeType!==Node.TEXT_NODE||!node.length)throw Error('unexpected final node')
+       const range=document.createRange()
+       range.setStart(node,node.length-1)
+       range.setEnd(node,node.length)
+       const glyph=range.getBoundingClientRect()
+       const tail=glyph.height>0&&glyph.top>=top&&glyph.bottom<=bottom&&glyph.left>=0&&glyph.right<=innerWidth
+       if(tail&&r.tail){r.tailStable=time();r.finished=true;return}
+       r.tail=tail
+      }
+      requestAnimationFrame(frame)
+      return
+     }
+    }
+   }
+   r.tail=false
+   if(!r.done)r.full=null
+   requestAnimationFrame(frame)
+  }
+  requestAnimationFrame(frame)
+ },true)
+}
+const lines=(file,offset)=>readFileSync(file).subarray(offset).toString().split('\n')
+async function bound(test,label){
+ for(let i=0;i<1500;i++){
+  if(await test())return
+  await delay(20)
+ }
+ throw Error('timeout '+label)
+}
+const alive=pid=>{
+ try{process.kill(pid,0);return true}
+ catch(e){if(e.code==='ESRCH')return false; throw e}
+}
+async function send(path,text,child=false){
+ const offset=statSync(orx.agentLog,{throwIfNoEntry:false})?.size??0
+ agent.script(text,[{say:'Ready.',child}])
+ await orx.api(path+'/message',{text})
+ await idle(path)
+ await verify(path,'Ready.')
+ const records=lines(orx.agentLog,offset).filter(l=>l.startsWith('ACTIVE ')).map(l=>JSON.parse(l.slice(7))).filter(r=>r.text.includes(text))
+ assert.equal(records.length,1,JSON.stringify(records))
+ const {pid,sessionId}=records[0]
+ assert(sessionId)
+ assert(Number.isSafeInteger(pid)&&pid>1&&alive(pid))
+ return pid
+}
+async function verify(path,answer){
+ await idle(path)
+ const last=(await orx.api(path+'/history')).messages.at(-1)
+ assert.equal(last.role,'assistant')
+ assert.equal(last.parts.map(p=>p.text??'').join(''),answer)
+}
+async function trial(key,kind,n,j){
+ const root=mkdtempSync(resolve(process.env.ORX_BENCH_ROOT??'/tmp','h'))
+ process.env.ORX_CHECK_ROOT=root
+ const mark=name=>resolve(root,name)
+ const go=()=>{
+  writeFileSync(mark('request'),key+' '+kind)
+  renameSync(mark('request'),mark('go'))
+ }
+ const done=()=>bound(()=>existsSync(mark('done')),'reap')
+ console.log('BEGIN',key,kind,n,j,step)
+ let page
+ try{
+  orx=await startOrx({agent,outside,env:{ORX_CHECK_DIR:root,ORX_CHECK_ARM:key,ORX_E2E_AGENT_LOAD_MODELS:'1',ORX_TEST_SPEEDUP:'1'}})
+  await orx.onboard()
+  project=await orx.createProject('batch')
+  const prefix=key+' '+kind+' '+j+' '+n+' '
+  if(key==='guard'){
+   const path=await create()
+   const first=await send(path,prefix+'before.')
+   go()
+   await bound(()=>existsSync(mark('checked')),'final command check')
+   try{assert.equal(await send(path,prefix+'during.'),first)}
+   finally{writeFileSync(mark('release'),'ok')}
+   await done()
+   assert.equal(await send(path,prefix+'after.'),first)
+   assert(!lines(orx.log,0).some(s=>s.startsWith('PROBE close')))
+   console.log('REUSE_VERIFIED',first)
+   return
+  }
+  const candidates=[]
+  for(let i=0;i<n;i++){
+   const path=await create()
+   const child=kind==='mixed'&&i>=n/2
+   const pid=await send(path,prefix+'idle '+i+'.',child)
+   candidates.push({path,pid,keep:child||(kind==='low'&&i===n-1)})
+  }
+  assert.equal(new Set(candidates.map(p=>p.pid)).size,n)
+  const token=String(step+1).padStart(4,'0')
+  const streams=[]
+  for(let i=0;i<4;i++){
+   const path=await create(),text=prefix+'stream '+i+'.'
+   const pid=await send(path,prefix+'warm '+i+'.')
+   const plan=steps(token,i?'Peer'+i:'Witness')
+   agent.script(text,plan)
+   streams.push({path,text,pid,answer:plan.map(p=>p.say).join('')})
+  }
+  const [{path,text,answer},...peers]=streams
+  page=await browser.newPage({viewport:{width:1440,height:960}})
+  const errors=[]
+  page.on('pageerror',e=>errors.push(e.message))
+  await page.addInitScript(watch)
+  await page.goto(orx.url+'/projects/'+project.id+'/tasks/'+path.slice(route.length))
+  await page.getByText('Ready.',{exact:true}).waitFor()
+  const box=page.getByRole('textbox',{name:/^(Describe |Ask a follow-up)/})
+  await box.fill(text)
+  await page.evaluate(observe,{answer,label:'Witness '+token,id:path.slice(route.length),long:true})
+  const offset=statSync(orx.log).size
+  await Promise.all([box.press('Enter'),...peers.map(p=>orx.api(p.path+'/message',{text:p.text}))])
+  await page.waitForFunction(()=>window.frameTest.draw.length>=4)
+  for(const p of streams)assert((await orx.api(p.path)).session.busy)
+  const before=cpu()
+  const at=await page.evaluate(()=>performance.timeOrigin+performance.now())
+  go()
+  await done()
+  const after=cpu()
+  await page.waitForFunction(()=>window.frameTest.finished&&window.frameTest.closed,null,{timeout:30000})
+  const r=await page.evaluate(()=>window.frameTest)
+  assert(!r.mismatch&&r.text===answer&&r.wireFull<=r.domFull&&r.domFull<=r.full)
+  assert(r.first<at&&r.done>at)
+  for(const p of streams){await verify(p.path,p.answer);assert(alive(p.pid))}
+  await bound(()=>lines(orx.log,offset).some(s=>s.startsWith('PROBE end ')),'log')
+  const trace=lines(orx.log,offset).filter(s=>s.startsWith('PROBE '))
+  const closed=trace.filter(s=>s.startsWith('PROBE close ')).length
+  const calls=trace.filter(s=>s==='PROBE ps').length
+  assert.equal(closed,candidates.filter(p=>!p.keep).length,JSON.stringify(trace))
+  assert.equal(calls,(key==='batch'?1:n)+closed,JSON.stringify(trace))
+  await bound(()=>candidates.every(p=>alive(p.pid)===p.keep),'expected PID exits')
+  for(const [i,p] of candidates.entries()){
+   if(p.keep||i===0){
+    const next=await send(p.path,prefix+'post '+i+'.')
+    assert.equal(next===p.pid,p.keep)
+   }
+  }
+  const times=r.draw.map(a=>a[0])
+  const all=gaps(times)
+  const window=all.filter((_,i)=>times[i+1]>=at&&times[i]<=at+1500)
+  const ticks=before&&after.map((x,i)=>x-before[i])
+  const row={key,kind,n,j,closed,calls,ticks,child:ticks?ticks[2]+ticks[3]:null,wall:Number(trace.find(s=>s.startsWith('PROBE end ')).split(' ')[2])/1000,visible:r.first-r.enter,complete:r.done-r.enter,tail:Number(!!r.tailStable),gap:stats(window).max,max:stats(all).max,p99:stats(all).p99,updates:times.length,draw:times.map(t=>Math.round((t-at)*10))}
+  assert(Number.isFinite(row.wall)&&r.done>at+1500)
+  assert.deepEqual(errors,[])
+  console.log(small?'CHECK_HOST':'HOST',JSON.stringify(row))
+  const m={}
+  for(const k of ['child','gap','wall','tail']){
+   if(!Number.isFinite(row[k]))continue
+   const id=key+'_'+kind+'_'+k
+   const a=metrics[id]??=[]
+   a.push(row[k])
+   m[id]=k==='tail'?a.reduce((x,y)=>x+y)/a.length:median(a)
+  }
+  report({step:++step,m})
+ }catch(e){
+  if(orx)console.error('TRACE',lines(orx.log,0).filter(s=>s.includes('PROBE ')||s.includes('panicked')).slice(-48))
+  throw e
+ }finally{
+  await page?.close()
+  await orx?.close()
+  orx=undefined
+  rmSync(root,{recursive:true})
+ }
+}
+try{
+ const arms=['sync','async','batch']
+ const cases=small?[['due',1],['mixed',4],['low',4]]:[['due',4],['mixed',16],['low',16]]
+ const rounds=small?1:3
+ if(small)await trial('guard','due',1,0)
+ const total=small?3:rounds*arms.length*cases.length
+ report({phase:'host',step:0,of:total,unit:'visits'})
+ for(let j=0;j<rounds;j++){
+  for(let i=0;i<cases.length;i++){
+   const [kind,n]=cases[(j+i)%cases.length]
+   for(let a=0;a<(small?1:arms.length);a++)await trial(arms[(a+i+2*j)%3],kind,n,j)
+  }
+ }
+ assert.equal(step,total)
+ assert.deepEqual(agent.finish(),[])
+ console.log(small?'CHECK_VERIFIED':'HOST_VERIFIED',step)
+}finally{
+ await browser.close()
+ await outside.close()
+ await agent.close()
+ rmSync(harness,{recursive:true})
+}
