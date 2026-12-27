@@ -1,5 +1,4 @@
 use crate::db::ChatStore;
-use std::collections::HashSet;
 use std::fmt::Write;
 
 use crate::attachments::{attachment_path, attachments_dir, stays_in_attachments_dir};
@@ -269,12 +268,13 @@ pub struct Position {
     pub switched: bool,
 }
 
-pub fn position(
-    session: &StoredChatSession,
-    path: &[&StoredChatMessage],
-    unconfirmed: &HashSet<String>,
-) -> Position {
-    let seen = path.iter().rposition(|message| {
+pub fn position_for(store: &Store, session: &StoredChatSession) -> Result<Position> {
+    let Some(leaf) = session.active_leaf_id.as_deref() else {
+        return Ok(Position::default());
+    };
+    let snapshot = store.begin_read()?;
+    let unconfirmed = turns::db::unconfirmed_chat_replies(store, &session.id)?;
+    let confirmed = |message: &StoredChatMessage| {
         message.role == "assistant"
             && message.native_harness.as_ref().unwrap_or(&session.harness) == &session.harness
             && session.native_session_id.is_some()
@@ -282,47 +282,50 @@ pub fn position(
             && (session.native_fork_at.is_none()
                 || message.result_native_message_id == session.native_fork_at)
             && !unconfirmed.contains(&message.id)
-    });
-    let tail = &path[seen.map_or(0, |index| index + 1)..];
-    let switched = tail.iter().any(|message| {
-        message
+    };
+    let messages = if session.native_session_id.is_some() {
+        turns::db::branch_messages_until(store, &session.id, leaf, confirmed)?
+    } else {
+        Vec::new()
+    };
+    let history;
+    let path = if messages.is_empty() {
+        history = turns::Turns::messages(store, &session.id)?;
+        active_path(&history, Some(leaf))
+    } else {
+        messages.iter().collect()
+    };
+    snapshot.commit()?;
+
+    let mut position = Position::default();
+    for message in path.into_iter().rev() {
+        if confirmed(message) {
+            position.since = Some(message.id.clone());
+            break;
+        }
+        position.switched |= message
             .native_harness
             .as_ref()
-            .is_some_and(|harness| *harness != session.harness)
-            || stored_to_wire(message)
-                .parts
-                .iter()
-                .any(|part| part.tool.as_deref() == Some(SWITCH_TOOL))
-    });
-    let context_window = tail.iter().rev().find_map(|message| {
-        stored_to_wire(message)
+            .is_some_and(|harness| *harness != session.harness);
+        if position.context_window.is_some() {
+            continue;
+        }
+        if let Some(part) = stored_to_wire(message)
             .parts
             .into_iter()
             .find(|part| part.tool.as_deref() == Some(SWITCH_TOOL))
-            .and_then(|part| part.state)
-            .and_then(|state| state.input)
-            .filter(|input| input["harness"].as_str() == Some(session.harness.to_string().as_str()))
-            .and_then(|input| input["contextWindow"].as_u64())
-    });
-    Position {
-        since: seen.map(|index| path[index].id.clone()),
-        context_window,
-        switched,
+        {
+            position.switched = true;
+            position.context_window = part
+                .state
+                .and_then(|state| state.input)
+                .filter(|input| {
+                    input["harness"].as_str() == Some(session.harness.to_string().as_str())
+                })
+                .and_then(|input| input["contextWindow"].as_u64());
+        }
     }
-}
-
-pub fn position_for(store: &Store, session: &StoredChatSession) -> Result<Position> {
-    let Some(leaf) = session.active_leaf_id.as_deref() else {
-        return Ok(Position::default());
-    };
-    let messages = turns::Turns::messages(store, &session.id)?;
-    let path = active_path(&messages, Some(leaf));
-
-    Ok(position(
-        session,
-        &path,
-        &turns::db::unconfirmed_chat_replies(store, &session.id)?,
-    ))
+    Ok(position)
 }
 
 pub fn context(

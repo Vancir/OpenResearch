@@ -247,10 +247,11 @@ fn read_branch<T>(
     Ok(path)
 }
 
-pub fn branch_messages(
+pub fn branch_messages_until(
     store: &Store,
     session: &str,
     leaf: &str,
+    stop: impl Fn(&super::StoredChatMessage) -> bool,
 ) -> Result<Vec<super::StoredChatMessage>> {
     use super::schema::chat_messages as m;
     store.conn().transaction(|conn| {
@@ -264,7 +265,13 @@ pub fn branch_messages(
                     .first(conn)
                     .optional()
             },
-            |row| row.parent_id.as_deref(),
+            |row| {
+                if stop(row) {
+                    None
+                } else {
+                    row.parent_id.as_deref()
+                }
+            },
         )?)
     })
 }

@@ -3,6 +3,38 @@ import { expect, send, test } from '../src/test.ts'
 
 type History = { messages: { id: string; role: string; parentId: string | null }[]; activeLeafId: string; hasEarlier?: boolean; branchOnly?: boolean; pageBefore?: string }
 
+test('returning to an ACP agent hides its old models until the handoff is complete', async ({ agent, launchOrx }) => {
+  const orx = await launchOrx({ codex: true, env: { ORX_E2E_AGENT_LOAD_MODELS: '1' } })
+  await orx.onboard()
+  const project = await orx.createProject('handoff')
+  const { session } = await orx.api<{ session: { id: string; harness: string } }>('/api/chat/sessions', { projectId: project.id })
+  const chat = `/api/chat/sessions/${session.id}`
+  const sendTurn = async (text: string, answer: string) => {
+    agent.script(text, [{ say: answer }])
+    await orx.api(`${chat}/message`, { text })
+    await expect.poll(async () => (await orx.api<History>(`${chat}/messages`)).messages.at(-1)).toMatchObject({
+      role: 'assistant', parts: expect.arrayContaining([expect.objectContaining({ text: answer })]),
+    })
+    await expect.poll(() => orx.api(chat)).toMatchObject({ session: { busy: false } })
+  }
+  const models = async () => {
+    const { sessions } = await orx.api<{ sessions: { id: string; nativeModels: unknown }[] }>('/api/chat/sessions?scope=sidebar&archived=false')
+    return sessions.find((entry) => entry.id === session.id)?.nativeModels
+  }
+  await sendTurn('Choose a target.', 'Use the decoder.')
+  expect(await models()).toMatchObject([{ id: 'e2e' }])
+  await orx.api(chat, { harness: 'codex' }, 'PATCH')
+  await orx.api(chat, { harness: session.harness }, 'PATCH')
+  expect(await models()).toBeNull()
+  expect(await orx.api(chat)).toMatchObject({ session: { nativeConfiguration: null, nativeModels: null } })
+  await sendTurn('Continue the sweep.', 'Sweep resumed.')
+  expect(await models()).toMatchObject([{ id: 'e2e' }])
+  const prompt = readFileSync(orx.agentLog, 'utf8').split('\n').find((line) => line.includes('session/prompt') && line.includes('Continue the sweep.'))
+  expect(prompt).toContain('Use the decoder.')
+  expect(prompt).not.toContain('Choose a target.')
+  expect(prompt?.match(/Agent switched:/g)).toHaveLength(2)
+})
+
 test('a side chat uses the parent history from when it was opened', async ({ page, project, agent, orx }) => {
   await project.open(page)
   agent.script('Choose a baseline.', [{ say: 'Use the amber model.' }])

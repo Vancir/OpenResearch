@@ -441,7 +441,7 @@ pub fn effective_bootstrap_context(
     {
         return Ok(side_chat_prompt(parent, index));
     }
-    let messages = turns::db::branch_messages(store, parent, leaf)?;
+    let messages = turns::db::branch_messages_until(store, parent, leaf, |_| false)?;
     if messages.is_empty() {
         return Err(anyhow!("side chat parent context is unavailable"));
     }
