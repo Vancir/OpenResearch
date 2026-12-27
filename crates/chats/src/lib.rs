@@ -2634,7 +2634,7 @@ impl Chats {
         };
         let guard = launching.reservation();
         let start = {
-            let tx = store.begin_immediate()?;
+            let (tx, context) = handoff::begin_turn(owners, &store, &session, &turn)?;
             let flags = runs::flags::admit(
                 owners,
                 &store,
@@ -2652,8 +2652,8 @@ impl Chats {
                 turn.flag_input = Some(text);
             }
             let start = guard
-                .prepare(
-                    &store,
+                .prepare_with_text(
+                    handoff::with_context(context, &turn),
                     &session,
                     project,
                     &turn,

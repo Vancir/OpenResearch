@@ -413,7 +413,39 @@ fn context_history(
     })
 }
 
-pub fn context(
+type Workspace = Option<(std::path::PathBuf, String)>;
+
+fn worktree_state(root: &std::path::Path, created_at: i64) -> String {
+    let mut state = String::new();
+    let cwd = projects::git::Repo::open(root);
+    let _ = writeln!(state, "Worktree: {}", cwd.path().display());
+    let branch = cwd.current_branch();
+    let _ = writeln!(state, "Branch: {}", branch.as_deref().unwrap_or("detached"));
+    if let Ok(files) = cwd.changed_files("HEAD") {
+        let _ = writeln!(
+            state,
+            "Uncommitted files: {}",
+            files
+                .iter()
+                .take(15)
+                .map(|file| file.path.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+    }
+    if let Ok(commits) = cwd.commits(None, "HEAD", 15) {
+        for commit in commits
+            .iter()
+            .filter(|commit| commit.committed_at * 1000 >= created_at)
+        {
+            let _ = writeln!(state, "Commit: {} {}", commit.sha, commit.subject);
+        }
+    }
+    state
+}
+
+fn context(
+    workspace: &mut Workspace,
     owners: store::Owners,
     store: &Store,
     session: &StoredChatSession,
@@ -463,29 +495,15 @@ pub fn context(
             projects::Create::No,
         )?;
         if checkout.kind == projects::CheckoutKind::Worktree {
-            let cwd = projects::git::Repo::open(checkout.root);
-            let _ = writeln!(state, "Worktree: {}", cwd.path().display());
-            let branch = cwd.current_branch();
-            let _ = writeln!(state, "Branch: {}", branch.as_deref().unwrap_or("detached"));
-            if let Ok(files) = cwd.changed_files("HEAD") {
-                let _ = writeln!(
-                    state,
-                    "Uncommitted files: {}",
-                    files
-                        .iter()
-                        .take(15)
-                        .map(|file| file.path.as_str())
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                );
+            if workspace
+                .as_ref()
+                .is_none_or(|(root, _)| root != &checkout.root)
+            {
+                let text = worktree_state(&checkout.root, session.created_at);
+                *workspace = Some((checkout.root, text));
             }
-            if let Ok(commits) = cwd.commits(None, "HEAD", 15) {
-                for commit in commits
-                    .iter()
-                    .filter(|commit| commit.committed_at * 1000 >= session.created_at)
-                {
-                    let _ = writeln!(state, "Commit: {} {}", commit.sha, commit.subject);
-                }
+            if let Some((_, text)) = workspace {
+                state.push_str(text);
             }
         }
     }
@@ -571,12 +589,61 @@ pub fn context(
     ))
 }
 
+fn turn_context(
+    workspace: &mut Workspace,
+    owners: store::Owners,
+    store: &Store,
+    session: &StoredChatSession,
+    turn: &StoredChatTurn,
+) -> Result<String> {
+    let position = position_for(store, session, Scan::Position)?;
+    if position.switched || position.since.is_none() || session.native_fork_at.is_some() {
+        let prompt = turn
+            .user_message_id
+            .as_deref()
+            .or(session.active_leaf_id.as_deref());
+        return context(
+            workspace,
+            owners,
+            store,
+            session,
+            prompt,
+            position.since.as_deref(),
+            position.context_window,
+        );
+    }
+    Ok(String::new())
+}
+
+pub fn begin_turn<'a>(
+    owners: store::Owners,
+    store: &'a Store,
+    session: &StoredChatSession,
+    turn: &StoredChatTurn,
+) -> Result<(store::Transaction<'a>, String)> {
+    let mut workspace = None;
+    let read = store.begin_read()?;
+    let version = store.read_version()?;
+    let mut context = turn_context(&mut workspace, owners, store, session, turn)?;
+    read.commit()?;
+    let write = store.begin_immediate()?;
+    if store.read_version()? != version {
+        context = turn_context(&mut workspace, owners, store, session, turn)?;
+    }
+    Ok((write, context))
+}
+
 pub fn turn_text(
     owners: store::Owners,
     store: &Store,
     session: &StoredChatSession,
     turn: &StoredChatTurn,
 ) -> Result<String> {
+    let context = turn_context(&mut None, owners, store, session, turn)?;
+    Ok(with_context(context, turn))
+}
+
+pub fn with_context(context: String, turn: &StoredChatTurn) -> String {
     let mut text = rebase_prepared_attachment_paths(&turn.prepared_input);
     if let Some(flags) = &turn.flag_input {
         if !text.is_empty() {
@@ -584,26 +651,11 @@ pub fn turn_text(
         }
         text.push_str(flags);
     }
-    let position = position_for(store, session, Scan::Position)?;
-    if position.switched || position.since.is_none() || session.native_fork_at.is_some() {
-        let prompt = turn
-            .user_message_id
-            .as_deref()
-            .or(session.active_leaf_id.as_deref());
-        let context = context(
-            owners,
-            store,
-            session,
-            prompt,
-            position.since.as_deref(),
-            position.context_window,
-        )?;
-        if !context.is_empty() {
-            text = format!("{context}\n\n{text}");
-        }
+    if context.is_empty() {
+        text
+    } else {
+        format!("{context}\n\n{text}")
     }
-
-    Ok(text)
 }
 
 pub fn rebase_prepared_attachment_paths(input: &str) -> String {
@@ -648,6 +700,7 @@ pub fn recovery_snapshot(
         .as_ref()
         .and_then(|usage| usage["contextWindow"].as_u64());
     context(
+        &mut None,
         owners,
         &store,
         &session,

@@ -307,6 +307,18 @@ impl Reservation {
             .map(TurnStart)
     }
 
+    pub fn prepare_with_text(
+        &self,
+        text: String,
+        session: &StoredChatSession,
+        project: LocalProject,
+        turn: &StoredChatTurn,
+        assistant: WireMessage,
+    ) -> Result<TurnStart> {
+        crate::ctx::turn_ctx_from_text(self.host.clone(), text, session, project, turn, assistant)
+            .map(TurnStart)
+    }
+
     pub async fn launch(self, start: TurnStart) -> Result<Option<String>> {
         let host = self.host.clone();
         host.launch_turn_ctx(start.0, self).await
