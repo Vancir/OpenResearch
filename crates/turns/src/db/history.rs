@@ -185,10 +185,16 @@ pub fn chat_native_thread_has_named_model(
 pub fn unconfirmed_chat_replies(
     store: &Store,
     session_id: &str,
+    assistant_message_id: Option<&str>,
 ) -> Result<std::collections::HashSet<String>> {
     use super::schema::chat_turns;
-    Ok(chat_turns::table
+    let mut query = chat_turns::table
         .filter(chat_turns::session_id.eq(session_id))
+        .into_boxed();
+    if let Some(id) = assistant_message_id {
+        query = query.filter(chat_turns::assistant_message_id.eq(id));
+    }
+    Ok(query
         .filter(chat_turns::state.ne("completed"))
         .filter(chat_turns::delivery_state.ne("accepted"))
         .select(chat_turns::assistant_message_id)
