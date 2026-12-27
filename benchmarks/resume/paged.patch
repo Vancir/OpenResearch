@@ -1,0 +1,432 @@
+diff --git a/crates/chats/src/commands/tools.rs b/crates/chats/src/commands/tools.rs
+index f376cf17..37df72d5 100644
+--- a/crates/chats/src/commands/tools.rs
++++ b/crates/chats/src/commands/tools.rs
+@@ -1256,8 +1256,3 @@ fn read(caller: &StoredChatSession, args: &ReadArgs) -> Result<String> {
+-    let cited = reference
+-        .or(before)
+-        .map(|cited| {
+-            delegation::cited_message(&store, cited)?
+-                .ok_or_else(|| anyhow!("Message ref `{cited}` is missing or ambiguous."))
+-        })
+-        .transpose()?;
+-    if let Some(message) = &cited {
++    if let Some(cited) = reference {
++        let message = delegation::cited_message(&store, cited)?
++            .ok_or_else(|| anyhow!("Message ref `{cited}` is missing or ambiguous."))?;
+@@ -1267,3 +1262 @@ fn read(caller: &StoredChatSession, args: &ReadArgs) -> Result<String> {
+-        if reference.is_some() {
+-            return delegation::read_message(message);
+-        }
++        return delegation::read_message(&message);
+@@ -1271,5 +1263,0 @@ fn read(caller: &StoredChatSession, args: &ReadArgs) -> Result<String> {
+-    let id = cited
+-        .as_ref()
+-        .map(|message| message.session_id.as_str())
+-        .or(chat_id)
+-        .unwrap_or(&caller.id);
+@@ -1277,6 +1265 @@ fn read(caller: &StoredChatSession, args: &ReadArgs) -> Result<String> {
+-    delegation::transcript(
+-        &store,
+-        id,
+-        limit as usize,
+-        cited.as_ref().map(|message| message.id.as_str()),
+-    )
++    delegation::transcript(&store, &caller.id, chat_id, limit as usize, before)
+diff --git a/crates/chats/src/delegation.rs b/crates/chats/src/delegation.rs
+index d22453a9..acdf7e21 100644
+--- a/crates/chats/src/delegation.rs
++++ b/crates/chats/src/delegation.rs
+@@ -216,0 +217,8 @@ pub fn cited_message(store: &Store, cited: &str) -> Result<Option<StoredChatMess
++    resolve_ref(store, cited, turns::Turns::message)
++}
++
++fn resolve_ref<T>(
++    store: &Store,
++    cited: &str,
++    lookup: impl Fn(&Store, &str) -> Result<Option<T>>,
++) -> Result<Option<T>> {
+@@ -220 +228 @@ pub fn cited_message(store: &Store, cited: &str) -> Result<Option<StoredChatMess
+-    if let Some(message) = turns::Turns::message(store, cited)? {
++    if let Some(message) = lookup(store, cited)? {
+@@ -227 +235 @@ pub fn cited_message(store: &Store, cited: &str) -> Result<Option<StoredChatMess
+-    turns::Turns::message(store, id)
++    lookup(store, id)
+@@ -443 +451,2 @@ pub fn transcript(
+-    session_id: &str,
++    caller: &str,
++    chat_id: Option<&str>,
+@@ -447,0 +457,15 @@ pub fn transcript(
++    let location = before
++        .map(|cited| {
++            resolve_ref(store, cited, turns::db::chat_message_location)?
++                .ok_or_else(|| anyhow!("Message ref `{cited}` is missing or ambiguous."))
++        })
++        .transpose()?;
++    let (session_id, cursor) = match &location {
++        Some((id, session)) => {
++            if chat_id.is_some_and(|chat| chat != session) {
++                return Err(anyhow!("The message belongs to a different chat."));
++            }
++            (session.as_str(), Some(id.as_str()))
++        }
++        None => (chat_id.unwrap_or(caller), None),
++    };
+@@ -455 +479 @@ pub fn transcript(
+-        before,
++        cursor,
+diff --git a/crates/store-sql/src/admin.rs b/crates/store-sql/src/admin.rs
+index 2ed257b8..1b5d7cb6 100644
+--- a/crates/store-sql/src/admin.rs
++++ b/crates/store-sql/src/admin.rs
+@@ -6 +6,8 @@ use diesel::prelude::*;
+-use diesel::sql_types::{Bool, Text};
++use diesel::sql_types::{BigInt, Bool, Text};
++
++pub fn change_counts(conn: &mut SqliteConnection) -> QueryResult<(i64, i64)> {
++    diesel::select(sql::<(BigInt, BigInt)>(
++        "data_version, total_changes() FROM pragma_data_version",
++    ))
++    .get_result(conn)
++}
+diff --git a/crates/store-sql/src/lib.rs b/crates/store-sql/src/lib.rs
+index 0b2b626e..99e17d4e 100644
+--- a/crates/store-sql/src/lib.rs
++++ b/crates/store-sql/src/lib.rs
+@@ -11 +11,2 @@ pub use admin::{
+-    applied_migrations, begin_immediate, checkpoint, configure, restore_flush, skip_flush, use_wal,
++    applied_migrations, begin_immediate, change_counts, checkpoint, configure, restore_flush,
++    skip_flush, use_wal,
+diff --git a/crates/store/src/idle.rs b/crates/store/src/idle.rs
+index 55ae5bb8..1ad334a2 100644
+--- a/crates/store/src/idle.rs
++++ b/crates/store/src/idle.rs
+@@ -34,0 +35 @@ struct Idle {
++    id: u64,
+@@ -41 +42 @@ fn idle() -> MutexGuard<'static, Vec<Idle>> {
+-pub(super) fn take(dir: &Path, file: FileId) -> Option<SqliteConnection> {
++pub(super) fn take(dir: &Path, file: FileId) -> Option<(SqliteConnection, u64)> {
+@@ -52 +53 @@ pub(super) fn take(dir: &Path, file: FileId) -> Option<SqliteConnection> {
+-    found.map(|kept| kept.conn)
++    found.map(|kept| (kept.conn, kept.id))
+@@ -55 +56 @@ pub(super) fn take(dir: &Path, file: FileId) -> Option<SqliteConnection> {
+-pub(super) fn keep(dir: PathBuf, file: FileId, mut conn: SqliteConnection) {
++pub(super) fn keep(dir: PathBuf, file: FileId, mut conn: SqliteConnection, id: u64) {
+@@ -65 +66,6 @@ pub(super) fn keep(dir: PathBuf, file: FileId, mut conn: SqliteConnection) {
+-    idle.push(Idle { dir, file, conn });
++    idle.push(Idle {
++        dir,
++        file,
++        conn,
++        id,
++    });
+diff --git a/crates/store/src/lib.rs b/crates/store/src/lib.rs
+index 15b8a375..4b1038ab 100644
+--- a/crates/store/src/lib.rs
++++ b/crates/store/src/lib.rs
+@@ -17,2 +17,2 @@ pub use open::{
+-    connect, establish, is_db_locked, is_transient, migrate, read_only_uri, Store, Transaction,
+-    BUSY_TIMEOUT, IMPORTING_STORE_FILE, LEGACY_STORE_FILE, STORE_FILE,
++    connect, establish, is_db_locked, is_transient, migrate, read_only_uri, ReadVersion, Store,
++    Transaction, BUSY_TIMEOUT, IMPORTING_STORE_FILE, LEGACY_STORE_FILE, STORE_FILE,
+diff --git a/crates/store/src/open.rs b/crates/store/src/open.rs
+index 14b9ee75..85ec3124 100644
+--- a/crates/store/src/open.rs
++++ b/crates/store/src/open.rs
+@@ -2,0 +3 @@ use std::path::{Path, PathBuf};
++use std::sync::atomic::{AtomicU64, Ordering};
+@@ -26,0 +28,6 @@ static MIGRATED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
++#[derive(PartialEq, Eq)]
++pub struct ReadVersion {
++    connection: u64,
++    changes: (i64, i64),
++}
++
+@@ -27,0 +35 @@ pub struct Store {
++    connection: u64,
+@@ -36 +44,6 @@ impl Drop for Store {
+-            idle::keep(std::mem::take(&mut self.data_dir), file, conn);
++            idle::keep(
++                std::mem::take(&mut self.data_dir),
++                file,
++                conn,
++                self.connection,
++            );
+@@ -218,0 +232,5 @@ impl Store {
++        static NEXT: AtomicU64 = AtomicU64::new(0);
++        Self::with_connection(conn, data_dir, NEXT.fetch_add(1, Ordering::Relaxed))
++    }
++
++    fn with_connection(conn: SqliteConnection, data_dir: PathBuf, connection: u64) -> Self {
+@@ -219,0 +238 @@ impl Store {
++            connection,
+@@ -225,0 +245,7 @@ impl Store {
++    pub fn read_version(&self) -> Result<ReadVersion> {
++        Ok(ReadVersion {
++            connection: self.connection,
++            changes: store_sql::change_counts(&mut self.conn())?,
++        })
++    }
++
+@@ -284,3 +310,3 @@ impl Store {
+-            let conn = match reusable.and_then(|file| idle::take(&dir, file)) {
+-                Some(conn) => conn,
+-                None => connect(&db)?,
++            let mut store = match reusable.and_then(|file| idle::take(&dir, file)) {
++                Some((conn, id)) => Self::with_connection(conn, dir, id),
++                None => Self::wrap(connect(&db)?, dir),
+@@ -288 +313,0 @@ impl Store {
+-            let mut store = Self::wrap(conn, dir);
+diff --git a/crates/turns/src/db/history.rs b/crates/turns/src/db/history.rs
+index 3dd9589a..ec8619b8 100644
+--- a/crates/turns/src/db/history.rs
++++ b/crates/turns/src/db/history.rs
+@@ -230,0 +231,9 @@ pub fn chat_message_in_session(store: &Store, session_id: &str, id: &str) -> Res
++pub fn chat_message_location(store: &Store, id: &str) -> Result<Option<(String, String)>> {
++    use super::schema::chat_messages as m;
++    Ok(m::table
++        .find(id)
++        .select((m::id, m::session_id))
++        .first(&mut *store.conn())
++        .optional()?)
++}
++
+diff --git a/crates/turns/src/db/links.rs b/crates/turns/src/db/links.rs
+index 36c7b39f..d2a12938 100644
+--- a/crates/turns/src/db/links.rs
++++ b/crates/turns/src/db/links.rs
+@@ -264 +264 @@ pub fn branch_messages_until(
+-const BRANCH_PAGE: usize = 256;
++pub(super) const BRANCH_PAGE: usize = 256;
+@@ -266 +266 @@ const BRANCH_PAGE: usize = 256;
+-fn walk_branch_until(
++pub(super) fn walk_branch_until(
+@@ -270,0 +271 @@ fn walk_branch_until(
++    seen: &mut HashSet<String>,
+@@ -273 +273,0 @@ fn walk_branch_until(
+-    let mut seen = HashSet::new();
+@@ -279 +279 @@ fn walk_branch_until(
+-            if !seen.insert(row.id.clone()) || visit(row) {
++            if seen.contains(&row.id) {
+@@ -281,0 +282,5 @@ fn walk_branch_until(
++            let id = row.id.clone();
++            if visit(row) {
++                return Ok(());
++            }
++            seen.insert(id);
+@@ -294,5 +299,12 @@ pub fn branch_metadata_until(
+-    walk_branch_until(&mut store.conn(), session, leaf, BRANCH_PAGE, |row| {
+-        let done = row.role == "user" && stop(&row.id);
+-        path.push(row);
+-        done
+-    })?;
++    walk_branch_until(
++        &mut store.conn(),
++        session,
++        leaf,
++        BRANCH_PAGE,
++        &mut HashSet::new(),
++        |row| {
++            let done = row.role == "user" && stop(&row.id);
++            path.push(row);
++            done
++        },
++    )?;
+@@ -303,65 +314,0 @@ pub fn branch_metadata_until(
+-pub fn transcript_page(
+-    store: &Store,
+-    session: &str,
+-    leaf: Option<&str>,
+-    mut before: Option<&str>,
+-    limit: usize,
+-) -> Result<(Vec<super::StoredChatMessage>, bool)> {
+-    use super::schema::chat_messages as m;
+-    let page_size = if before.is_none() {
+-        limit.saturating_add(1).min(BRANCH_PAGE)
+-    } else {
+-        BRANCH_PAGE
+-    };
+-    let mut page = Vec::new();
+-    let mut older = false;
+-    let mut select = |row: store_sql::ChatAncestor| {
+-        if let Some(cursor) = before {
+-            if row.id == cursor {
+-                before = None;
+-            }
+-            return false;
+-        }
+-        if page.len() == limit {
+-            older = true;
+-            return true;
+-        }
+-        if matches!(row.role.as_str(), "user" | "assistant") {
+-            page.push(row);
+-        } else {
+-            older = true;
+-        }
+-        false
+-    };
+-    let mut found = false;
+-    if let Some(leaf) = leaf {
+-        walk_branch_until(&mut store.conn(), session, leaf, page_size, |row| {
+-            found = true;
+-            select(row)
+-        })?;
+-    }
+-    if !found {
+-        let rows = m::table
+-            .filter(m::session_id.eq(session))
+-            .order((m::created_at.desc(), store_sql::rowid(m::table).desc()))
+-            .select((m::id, m::role))
+-            .load::<(String, String)>(&mut *store.conn())?;
+-        for (id, role) in rows {
+-            if select(store_sql::ChatAncestor {
+-                id,
+-                role,
+-                parent_id: None,
+-            }) {
+-                break;
+-            }
+-        }
+-    }
+-    if before.is_some() {
+-        return Err(system::error::anyhow!(
+-            "The message is not on this chat's active branch."
+-        ));
+-    }
+-    page.reverse();
+-    Ok((load_branch_messages(store, session, &page)?, older))
+-}
+-
+diff --git a/crates/turns/src/db/mod.rs b/crates/turns/src/db/mod.rs
+index 26a177dc..9f7117b7 100644
+--- a/crates/turns/src/db/mod.rs
++++ b/crates/turns/src/db/mod.rs
+@@ -8,0 +9 @@ mod telemetry;
++mod transcript;
+@@ -19,0 +21 @@ pub use telemetry::*;
++pub use transcript::transcript_page;
+diff --git a/crates/turns/src/db/transcript.rs b/crates/turns/src/db/transcript.rs
+new file mode 100644
+index 00000000..5eba1a15
+--- /dev/null
++++ b/crates/turns/src/db/transcript.rs
+@@ -0,0 +1,118 @@
++use std::collections::HashSet;
++use std::sync::{Mutex, PoisonError};
++
++use diesel::prelude::*;
++use store::{ReadVersion, Store};
++use system::error::Result;
++
++use super::links::{load_branch_messages, walk_branch_until, BRANCH_PAGE};
++
++const MAX_VISITED: usize = 8192;
++
++struct Continuation {
++    version: ReadVersion,
++    session: String,
++    leaf: String,
++    cursor: String,
++    seen: HashSet<String>,
++}
++
++static LAST: Mutex<Option<Continuation>> = Mutex::new(None);
++
++pub fn transcript_page(
++    store: &Store,
++    session: &str,
++    leaf: Option<&str>,
++    mut before: Option<&str>,
++    limit: usize,
++) -> Result<(Vec<super::StoredChatMessage>, bool)> {
++    use super::schema::chat_messages as m;
++    let version = store.read_version()?;
++    let resume = LAST
++        .lock()
++        .unwrap_or_else(PoisonError::into_inner)
++        .take_if(|last| {
++            last.version == version
++                && last.session == session
++                && Some(last.leaf.as_str()) == leaf
++                && Some(last.cursor.as_str()) == before
++        });
++    let start = if resume.is_some() { before } else { leaf };
++    let page_size = match (&resume, before) {
++        (Some(_), _) => limit.saturating_add(2).min(BRANCH_PAGE),
++        (_, None) => limit.saturating_add(1).min(BRANCH_PAGE),
++        _ => BRANCH_PAGE,
++    };
++    let mut seen = resume.map(|last| last.seen).unwrap_or_default();
++    let mut page = Vec::new();
++    let mut older = false;
++    let mut select = |row: store_sql::ChatAncestor| {
++        if let Some(cursor) = before {
++            if row.id == cursor {
++                before = None;
++            }
++            return false;
++        }
++        if page.len() == limit {
++            older = true;
++            return true;
++        }
++        if matches!(row.role.as_str(), "user" | "assistant") {
++            page.push(row);
++        } else {
++            older = true;
++        }
++        false
++    };
++    let mut found = false;
++    if let Some(start) = start {
++        walk_branch_until(
++            &mut store.conn(),
++            session,
++            start,
++            page_size,
++            &mut seen,
++            |row| {
++                found = true;
++                select(row)
++            },
++        )?;
++    }
++    if !found {
++        let rows = m::table
++            .filter(m::session_id.eq(session))
++            .order((m::created_at.desc(), store_sql::rowid(m::table).desc()))
++            .select((m::id, m::role))
++            .load::<(String, String)>(&mut *store.conn())?;
++        for (id, role) in rows {
++            if select(store_sql::ChatAncestor {
++                id,
++                role,
++                parent_id: None,
++            }) {
++                break;
++            }
++        }
++    }
++    if before.is_some() {
++        return Err(system::error::anyhow!(
++            "The message is not on this chat's active branch."
++        ));
++    }
++    page.reverse();
++    let messages = load_branch_messages(store, session, &page)?;
++    if found && older && seen.len() <= MAX_VISITED {
++        if let (Some(leaf), Some(first)) = (leaf, messages.first()) {
++            seen.remove(&first.id);
++            let last = Continuation {
++                version,
++                session: session.to_owned(),
++                leaf: leaf.to_owned(),
++                cursor: first.id.clone(),
++                seen,
++            };
++            *LAST.lock().unwrap_or_else(PoisonError::into_inner) = Some(last);
++        }
++    }
++    Ok((messages, older))
++}

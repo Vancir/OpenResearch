@@ -1,0 +1,204 @@
+diff --git a/crates/chats/src/commands/tools.rs b/crates/chats/src/commands/tools.rs
+index f0b2d651..f376cf17 100644
+--- a/crates/chats/src/commands/tools.rs
++++ b/crates/chats/src/commands/tools.rs
+@@ -1276 +1275,0 @@ fn read(caller: &StoredChatSession, args: &ReadArgs) -> Result<String> {
+-    let target = chat(&store, id)?;
+@@ -1280 +1279 @@ fn read(caller: &StoredChatSession, args: &ReadArgs) -> Result<String> {
+-        &target.id,
++        id,
+diff --git a/crates/chats/src/delegation.rs b/crates/chats/src/delegation.rs
+index 4a2869bd..d22453a9 100644
+--- a/crates/chats/src/delegation.rs
++++ b/crates/chats/src/delegation.rs
+@@ -447,22 +447,12 @@ pub fn transcript(
+-    let messages = turns::Turns::messages(store, session_id)?;
+-    let session = store.get_chat_session(session_id)?;
+-    let path = crate::forks::active_path(
+-        &messages,
+-        session
+-            .as_ref()
+-            .and_then(|session| session.active_leaf_id.as_deref()),
+-    );
+-    let end = match before {
+-        Some(id) => path
+-            .iter()
+-            .position(|message| message.id == id)
+-            .ok_or_else(|| anyhow!("The message is not on this chat's active branch."))?,
+-        None => path.len(),
+-    };
+-    let selected: Vec<_> = path[..end]
+-        .iter()
+-        .copied()
+-        .filter(|message| matches!(message.role.as_str(), "user" | "assistant"))
+-        .rev()
+-        .take(limit)
+-        .collect();
++    let read = store.begin_read()?;
++    let session = store
++        .get_chat_session(session_id)?
++        .ok_or_else(|| anyhow!("No chat `{session_id}` exists."))?;
++    let (selected, older) = turns::db::transcript_page(
++        store,
++        session_id,
++        session.active_leaf_id.as_deref(),
++        before,
++        limit,
++    )?;
++    read.commit()?;
+@@ -471,2 +461 @@ pub fn transcript(
+-        .rev()
+-        .map(|message| crate::handoff::snapshot([*message], 8 * 1024))
++        .map(|message| crate::handoff::snapshot([message], 8 * 1024))
+@@ -478,2 +467,2 @@ pub fn transcript(
+-        if end > selected.len() {
+-            if let Some(oldest) = selected.last() {
++        if older {
++            if let Some(oldest) = selected.first() {
+diff --git a/crates/chats/src/handoff.rs b/crates/chats/src/handoff.rs
+index e690ce1e..0be9ff55 100644
+--- a/crates/chats/src/handoff.rs
++++ b/crates/chats/src/handoff.rs
+@@ -89 +89 @@ pub fn branch_snapshot(store: &Store, parent: &str, leaf: &str) -> Result<String
+-            .filter(|row| row.is_user)
++            .filter(|row| row.role == "user")
+diff --git a/crates/store-sql/src/ancestors.rs b/crates/store-sql/src/ancestors.rs
+index 2fcd3d3b..5f5f5478 100644
+--- a/crates/store-sql/src/ancestors.rs
++++ b/crates/store-sql/src/ancestors.rs
+@@ -117,2 +117,2 @@ pub struct ChatAncestor {
+-    #[diesel(sql_type = diesel::sql_types::Bool)]
+-    pub is_user: bool,
++    #[diesel(sql_type = Text)]
++    pub role: String,
+@@ -128,2 +128,2 @@ pub fn chat_ancestor_page(
+-        "WITH RECURSIVE chain(id, parent_id, is_user, depth) AS (
+-            SELECT id, parent_id, role = 'user', 0 FROM chat_messages
++        "WITH RECURSIVE chain(id, parent_id, role, depth) AS (
++            SELECT id, parent_id, role, 0 FROM chat_messages
+@@ -132 +132 @@ pub fn chat_ancestor_page(
+-            SELECT m.id, m.parent_id, m.role = 'user', chain.depth + 1
++            SELECT m.id, m.parent_id, m.role, chain.depth + 1
+@@ -136 +136 @@ pub fn chat_ancestor_page(
+-        SELECT id, parent_id, is_user FROM chain ORDER BY depth",
++        SELECT id, parent_id, role FROM chain ORDER BY depth",
+diff --git a/crates/turns/src/db/links.rs b/crates/turns/src/db/links.rs
+index f987e573..36c7b39f 100644
+--- a/crates/turns/src/db/links.rs
++++ b/crates/turns/src/db/links.rs
+@@ -266,2 +266,2 @@ const BRANCH_PAGE: usize = 256;
+-pub fn branch_metadata_until(
+-    store: &Store,
++fn walk_branch_until(
++    conn: &mut SqliteConnection,
+@@ -270,4 +270,3 @@ pub fn branch_metadata_until(
+-    mut stop: impl FnMut(&str) -> bool,
+-) -> Result<Vec<store_sql::ChatAncestor>> {
+-    let mut conn = store.conn();
+-    let mut path = Vec::new();
++    page_size: usize,
++    mut visit: impl FnMut(store_sql::ChatAncestor) -> bool,
++) -> Result<()> {
+@@ -276,2 +275,2 @@ pub fn branch_metadata_until(
+-    'pages: while let Some(id) = next {
+-        let page = store_sql::chat_ancestor_page(&mut conn, session, &id, BRANCH_PAGE as i64)?;
++    while let Some(id) = next {
++        let page = store_sql::chat_ancestor_page(conn, session, &id, page_size as i64)?;
+@@ -280,7 +279,2 @@ pub fn branch_metadata_until(
+-            if !seen.insert(row.id.clone()) {
+-                break 'pages;
+-            }
+-            let done = row.is_user && stop(&row.id);
+-            path.push(row);
+-            if done {
+-                break 'pages;
++            if !seen.insert(row.id.clone()) || visit(row) {
++                return Ok(());
+@@ -289,0 +284,15 @@ pub fn branch_metadata_until(
++    Ok(())
++}
++
++pub fn branch_metadata_until(
++    store: &Store,
++    session: &str,
++    leaf: &str,
++    mut stop: impl FnMut(&str) -> bool,
++) -> Result<Vec<store_sql::ChatAncestor>> {
++    let mut path = Vec::new();
++    walk_branch_until(&mut store.conn(), session, leaf, BRANCH_PAGE, |row| {
++        let done = row.role == "user" && stop(&row.id);
++        path.push(row);
++        done
++    })?;
+@@ -293,0 +303,65 @@ pub fn branch_metadata_until(
++pub fn transcript_page(
++    store: &Store,
++    session: &str,
++    leaf: Option<&str>,
++    mut before: Option<&str>,
++    limit: usize,
++) -> Result<(Vec<super::StoredChatMessage>, bool)> {
++    use super::schema::chat_messages as m;
++    let page_size = if before.is_none() {
++        limit.saturating_add(1).min(BRANCH_PAGE)
++    } else {
++        BRANCH_PAGE
++    };
++    let mut page = Vec::new();
++    let mut older = false;
++    let mut select = |row: store_sql::ChatAncestor| {
++        if let Some(cursor) = before {
++            if row.id == cursor {
++                before = None;
++            }
++            return false;
++        }
++        if page.len() == limit {
++            older = true;
++            return true;
++        }
++        if matches!(row.role.as_str(), "user" | "assistant") {
++            page.push(row);
++        } else {
++            older = true;
++        }
++        false
++    };
++    let mut found = false;
++    if let Some(leaf) = leaf {
++        walk_branch_until(&mut store.conn(), session, leaf, page_size, |row| {
++            found = true;
++            select(row)
++        })?;
++    }
++    if !found {
++        let rows = m::table
++            .filter(m::session_id.eq(session))
++            .order((m::created_at.desc(), store_sql::rowid(m::table).desc()))
++            .select((m::id, m::role))
++            .load::<(String, String)>(&mut *store.conn())?;
++        for (id, role) in rows {
++            if select(store_sql::ChatAncestor {
++                id,
++                role,
++                parent_id: None,
++            }) {
++                break;
++            }
++        }
++    }
++    if before.is_some() {
++        return Err(system::error::anyhow!(
++            "The message is not on this chat's active branch."
++        ));
++    }
++    page.reverse();
++    Ok((load_branch_messages(store, session, &page)?, older))
++}
++
+diff --git a/ui/src/components/CsvTable.tsx b/ui/src/components/CsvTable.tsx
+index 524c9083..1d96d801 100644
+--- a/ui/src/components/CsvTable.tsx
++++ b/ui/src/components/CsvTable.tsx
+@@ -167 +166,0 @@ export function CsvTable({
+-    useFlushSync: false,
