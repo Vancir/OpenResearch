@@ -1,14 +1,14 @@
 use std::cell::{RefCell, RefMut};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use diesel::connection::{AnsiTransactionManager, TransactionManager};
 use diesel::migration::MigrationSource;
 use diesel::prelude::*;
 use diesel::result::{DatabaseErrorKind, Error as DieselError};
-use diesel::sqlite::Sqlite;
+use diesel::sqlite::{Sqlite, SqliteChangeOps, SqliteUpdateRouter};
 use diesel_migrations::{embed_migrations, EmbeddedMigrations, MigrationHarness};
 
 use super::idle::{self, FileId};
@@ -26,13 +26,13 @@ const MIGRATIONS: EmbeddedMigrations = embed_migrations!("migrations");
 static MIGRATED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
 #[derive(PartialEq, Eq)]
-pub struct ReadVersion {
-    connection: u64,
-    changes: (i64, i64),
+pub struct MessageVersion {
+    local: u64,
+    external: i64,
 }
 
 pub struct Store {
-    connection: u64,
+    messages: Arc<AtomicU64>,
     conn: RefCell<Option<SqliteConnection>>,
     pub(super) data_dir: PathBuf,
     reusable: Option<FileId>,
@@ -45,7 +45,7 @@ impl Drop for Store {
                 std::mem::take(&mut self.data_dir),
                 file,
                 conn,
-                self.connection,
+                self.messages.clone(),
             );
         }
     }
@@ -229,23 +229,40 @@ impl Store {
     }
 
     pub fn wrap(conn: SqliteConnection, data_dir: PathBuf) -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        Self::with_connection(conn, data_dir, NEXT.fetch_add(1, Ordering::Relaxed))
+        Self::with_connection(conn, data_dir, Arc::new(AtomicU64::new(0)))
     }
 
-    fn with_connection(conn: SqliteConnection, data_dir: PathBuf, connection: u64) -> Self {
+    fn with_connection(
+        conn: SqliteConnection,
+        data_dir: PathBuf,
+        messages: Arc<AtomicU64>,
+    ) -> Self {
         Self {
-            connection,
+            messages,
             conn: RefCell::new(Some(conn)),
             data_dir,
             reusable: None,
         }
     }
 
-    pub fn read_version(&self) -> Result<ReadVersion> {
-        Ok(ReadVersion {
-            connection: self.connection,
-            changes: store_sql::change_counts(&mut self.conn())?,
+    pub fn message_version(&self) -> Result<MessageVersion> {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let mut conn = self.conn();
+        if self.messages.load(Ordering::Relaxed) == 0 {
+            let clock = self.messages.clone();
+            conn.on_update(
+                SqliteUpdateRouter::new().on_any(SqliteChangeOps::ALL, move |change| {
+                    if change.table_name == "chat_messages" {
+                        clock.store(NEXT.fetch_add(1, Ordering::Relaxed), Ordering::Relaxed);
+                    }
+                }),
+            );
+            self.messages
+                .store(NEXT.fetch_add(1, Ordering::Relaxed), Ordering::Relaxed);
+        }
+        Ok(MessageVersion {
+            local: self.messages.load(Ordering::Relaxed),
+            external: store_sql::data_version(&mut conn)?,
         })
     }
 
@@ -308,7 +325,7 @@ impl Store {
             drop(migrated);
             let reusable = FileId::of(&db);
             let mut store = match reusable.and_then(|file| idle::take(&dir, file)) {
-                Some((conn, id)) => Self::with_connection(conn, dir, id),
+                Some((conn, messages)) => Self::with_connection(conn, dir, messages),
                 None => Self::wrap(connect(&db)?, dir),
             };
             store.reusable = reusable;

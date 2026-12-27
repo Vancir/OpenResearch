@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::AtomicU64;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use diesel::connection::{AnsiTransactionManager, TransactionManager};
 use diesel::SqliteConnection;
@@ -32,14 +33,14 @@ struct Idle {
     dir: PathBuf,
     file: FileId,
     conn: SqliteConnection,
-    id: u64,
+    messages: Arc<AtomicU64>,
 }
 
 fn idle() -> MutexGuard<'static, Vec<Idle>> {
     IDLE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-pub(super) fn take(dir: &Path, file: FileId) -> Option<(SqliteConnection, u64)> {
+pub(super) fn take(dir: &Path, file: FileId) -> Option<(SqliteConnection, Arc<AtomicU64>)> {
     let mut idle = idle();
     let replaced: Vec<Idle> = idle
         .extract_if(.., |kept| kept.dir == dir && kept.file != file)
@@ -50,10 +51,15 @@ pub(super) fn take(dir: &Path, file: FileId) -> Option<(SqliteConnection, u64)> 
         .map(|at| idle.remove(at));
     drop(idle);
     drop(replaced);
-    found.map(|kept| (kept.conn, kept.id))
+    found.map(|kept| (kept.conn, kept.messages))
 }
 
-pub(super) fn keep(dir: PathBuf, file: FileId, mut conn: SqliteConnection, id: u64) {
+pub(super) fn keep(
+    dir: PathBuf,
+    file: FileId,
+    mut conn: SqliteConnection,
+    messages: Arc<AtomicU64>,
+) {
     let depth =
         AnsiTransactionManager::transaction_manager_status_mut(&mut conn).transaction_depth();
     if !matches!(depth, Ok(None)) || store_sql::restore_flush(&mut conn).is_err() {
@@ -67,7 +73,7 @@ pub(super) fn keep(dir: PathBuf, file: FileId, mut conn: SqliteConnection, id: u
         dir,
         file,
         conn,
-        id,
+        messages,
     });
     let oldest = (idle.len() > MAX_IDLE).then(|| idle.remove(0));
     drop(idle);

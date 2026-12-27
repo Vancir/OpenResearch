@@ -8,7 +8,7 @@ mod literal;
 mod nodes;
 
 pub use admin::{
-    applied_migrations, begin_immediate, change_counts, checkpoint, configure, restore_flush,
+    applied_migrations, begin_immediate, checkpoint, configure, data_version, restore_flush,
     skip_flush, use_wal,
 };
 pub use ancestors::{
