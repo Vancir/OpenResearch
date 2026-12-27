@@ -36,11 +36,10 @@ function capture(target) {
        const end=performance.now()
        if(match!==wanted){
         const thread=document.querySelector('.chat-thread')
-        const scroll=performance.now()
         thread.scrollTop=thread.scrollHeight
-        window.detect(wanted,true,false,{start,found,match,end,scroll})
+        window.detect(wanted,true,false,{start,found,match,end})
        }else{
-        window.mark=first?{...first,tail: end-first.start,scrollTime:end-first.scroll}:{start,found,match,end,tail:end-start,scrollTime:0}
+        window.mark=first?{...first,tail:end-first.start,scrollTime:end-first.end}:{start,found,match,end,tail:end-start,scrollTime:0}
        }
       }
       else tick()
@@ -238,6 +237,7 @@ async function switches(s,key,lenToPost){
    const m=await page.evaluate(record,{base:s.base,...view})
    const reads=m.reads.map(r=>[r.path,r.count])
    for(const r of m.reads) assert.equal(r.tip,to.leaf)
+   assert(Math.abs(m.elapsed+view.scrollTime-view.tail)<1e-6)
    trials.push({len,match:view.match,ms:m.elapsed,tail:view.tail,scrollTime:view.scrollTime,reads,bytes:m.resources.filter(r=>r.path!=='branch').reduce((n,r)=>n+r.bytes,0)})
    if(lenToPost)await feed.getByText(view.match,{exact:true}).waitFor()
    const other=lenToPost?(len?s.root:s.branches[lenToPost]):s.branches[len===65?64:65]
