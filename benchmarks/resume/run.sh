@@ -22,6 +22,7 @@ cp -a "$cache/src/ui/node_modules" ui/
 cp -a "$cache/src/e2e/node_modules" e2e/
 cp -a "$cache/src/ui/project.inlang/cache" ui/project.inlang/
 printf '%s\n' '::orx:: {"phase":"build","step":0,"of":4,"unit":"builds"}'
+touch crates/store-sql/src/lib.rs crates/store/src/lib.rs
 for key in next paged current base; do
   if [ "$key" != next ]; then
     git apply --unidiff-zero --reverse "benchmarks/resume/$key.patch"
