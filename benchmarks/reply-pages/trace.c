@@ -34,19 +34,19 @@ static int pager(sqlite3 *db, int event) {
     return count;
 }
 
-static const char *variants[] = {"first", "recent", "two", "all"};
+static const char *variants[] = {"first", "two", "lazy", "pair"};
 static const char *shapes[] = {"short","older","wide","split","dialogue","pending","tied","empty"};
 static int step;
 
 static sqlite3_stmt *lookup(sqlite3 *db, int variant, const char *id) {
-    const char *filters[] = {
-        "",
-        "AND rowid IS NOT (SELECT rowid FROM chat_turns WHERE session_id=?1 AND state='completed' ORDER BY updated_at DESC LIMIT 1)",
-        "AND rowid NOT IN (SELECT rowid FROM chat_turns WHERE session_id=?1 AND state='completed' ORDER BY updated_at DESC LIMIT 2)",
-        "AND rowid NOT IN (SELECT rowid FROM chat_turns WHERE session_id=?1 AND state='completed')"
+    const char *conditions[] = {
+        "state<>?2 AND delivery_state<>?3",
+        "rowid NOT IN (SELECT rowid FROM chat_turns WHERE session_id=?1 AND state='completed' ORDER BY updated_at DESC LIMIT 2) AND state<>?2 AND delivery_state<>?3",
+        "CASE WHEN rowid=(SELECT rowid FROM chat_turns WHERE session_id=?1 AND state='completed' ORDER BY updated_at DESC LIMIT 1) THEN 0 ELSE state<>?2 AND delivery_state<>?3 END",
+        "CASE WHEN rowid IN (SELECT rowid FROM chat_turns WHERE session_id=?1 AND state='completed' ORDER BY updated_at DESC LIMIT 2) THEN 0 ELSE state<>?2 AND delivery_state<>?3 END"
     };
     char sql[512];
-    int size = snprintf(sql, sizeof(sql), "SELECT assistant_message_id FROM chat_turns WHERE session_id=?1 AND assistant_message_id=?4 %s AND state<>?2 AND delivery_state<>?3", filters[variant]);
+    int size = snprintf(sql, sizeof(sql), "SELECT assistant_message_id FROM chat_turns WHERE session_id=?1 AND assistant_message_id=?4 AND %s", conditions[variant]);
     assert(size>0 && (size_t)size<sizeof(sql));
     sqlite3_stmt *s = prepare(db, sql);
     ok(db, sqlite3_bind_text(s, 1, "chat", -1, SQLITE_STATIC));
@@ -164,5 +164,5 @@ int main(int argc, char **argv) {
         ok(db,sqlite3_close(db));
         assert(remove("isolated.db")==0);
     }
-    printf("RECENT_VERIFIED %d\n",step);
+    printf("LAZY_VERIFIED %d\n",step);
 }
