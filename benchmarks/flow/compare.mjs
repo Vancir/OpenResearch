@@ -10,6 +10,7 @@ import {reply,watchEvents,io,checkStream,observeStream} from './stream.mjs'
 const small=process.argv.includes('--smoke')
 const local=process.argv.includes('--local')
 assert(!local||small)
+const outputOnly=process.argv.includes('--output-only')
 const binary=key=>resolve(local?'target/debug':key,'orx')
 process.env.ORX_E2E_BINARY=binary('next')
 process.env.TEST_PARALLEL_INDEX='39'
@@ -54,7 +55,8 @@ async function exchange(path,text,answer){
  return idle(path)
 }
 const count=small?31:512
-const pages=small?3:32
+const pages=small&&!local?3:32
+const archiveSize=local?pages*10:count
 let filled=0
 async function fill(path,n){
  for(let i=0;i<n;i++){
@@ -128,6 +130,7 @@ async function send(page,fixture,mode,j,token,events){
  if(sample)await page.evaluate(observeStream,{body:answer,label:sample.label})
  else await page.evaluate(answer=>{
   window.result=null
+  window.streamTrace=null
   window.addEventListener('keydown',function start(event){
    if(event.key!=='Enter'||!event.isTrusted)return
    window.removeEventListener('keydown',start,true)
@@ -157,8 +160,28 @@ async function send(page,fixture,mode,j,token,events){
   return {start,epoch,rival}
  })
  const before=events&&io(orx.pid())
+ const frameStart=events?.length
  const [{start,epoch,rival}]=await Promise.all([dispatched,box.press('Enter')])
- await page.waitForFunction(()=>window.result!==null,null,{timeout:20000})
+ try{
+  await page.waitForFunction(()=>window.result!==null,null,{timeout:20000})
+ }catch(error){
+  const frames=events?.slice(frameStart)??[]
+  const dom=await page.evaluate(body=>{
+   const el=document.querySelector('.chat-thread')
+   const rect=p=>{const b=p?.getBoundingClientRect();return b&&[b.top,b.bottom]}
+   return {trace:window.streamTrace,visibility:document.visibilityState,area:rect(el),scroll:el&&[el.scrollTop,el.scrollHeight,el.clientHeight],
+    last:[...document.querySelectorAll('.chat-thread p')].slice(-4).map(p=>[p.textContent===body,p.textContent.length,rect(p),p.checkVisibility()])}
+  },answer).catch(e=>({error:e.message}))
+  console.log('VIEWPORT',JSON.stringify({token,mode,dom,events:frames.length}))
+  const {messages}=await orx.api(fixture.path+'/history')
+  const last=messages.at(-1)
+  const saved=last?.parts.map(p=>p.text??'').join('')??''
+  const wire=frames.filter(f=>f.message.id===last?.id)
+  const reconstructed=wire.reduce((text,f)=>(f.append?text:'')+f.message.parts.map(p=>p.text??'').join(''),'')
+  console.log('DELIVERY',JSON.stringify({token,mode,role:last?.role,stored:saved===answer,storedLength:saved.length,
+   ws:reconstructed===answer,wsLength:reconstructed.length,appends:wire.filter(f=>f.append).length,frames:wire.length}))
+  throw error
+ }
  const finish=clock()
  const timing=await page.evaluate(()=>window.result)
  assert(timing.visible>=timing.first&&timing.first>0)
@@ -263,36 +286,40 @@ function reportRow(row,step){
 try{
  const cases=['short','long']
  const perPhase=runs*cases.reduce((v,k)=>v+(k==='short'?2:count),0)
- const total=count+perPhase
+ const total=archiveSize+(outputOnly?0:perPhase)
  report({phase:'seed',step:0,of:total,unit:'messages'})
  orx=await startOrx({agent,outside,binary:binary('next'),codex:true,env:{ORX_E2E_AGENT_LOAD_MODELS:'1'}})
  await orx.onboard()
  project=await orx.createProject('flow')
  writer=await create()
  const history=await create()
- archive={chatId:history.slice(route.length),ids:await fill(history,count)}
+ archive={chatId:history.slice(route.length),ids:await fill(history,archiveSize)}
  const sessions={}
  for(const kind of cases){
   sessions[kind]=[]
-  for(let i=0;i<runs;i++)sessions[kind].push(await seed(kind==='short'?2:count))
+  if(!outputOnly){
+   for(let i=0;i<runs;i++)sessions[kind].push(await seed(kind==='short'?2:count))
+  }
  }
  assert.equal(filled,total)
  report({step:total})
  const visits=rounds*cases.length*runs
- report({phase:'flow',step:0,of:visits,unit:'visits'})
  let step=0
- for(let j=0;j<rounds;j++)for(const kind of j%2?cases.toReversed():cases){
-  const depths=[]
-  for(const k of local?[2]:orders[j%6]){
-   const index=(j+k)%runs
-   const row=await trial(keys[k],j,index,sessions[kind][index],kind)
-   depths.push(row.startHistory.rows)
-   assert.equal(row.startHistory.rows,depths[0])
-   reportRow(row,++step)
+ if(!outputOnly){
+  report({phase:'flow',step:0,of:visits,unit:'visits'})
+  for(let j=0;j<rounds;j++)for(const kind of j%2?cases.toReversed():cases){
+   const depths=[]
+   for(const k of local?[2]:orders[j%6]){
+    const index=(j+k)%runs
+    const row=await trial(keys[k],j,index,sessions[kind][index],kind)
+    depths.push(row.startHistory.rows)
+    assert.equal(row.startHistory.rows,depths[0])
+    reportRow(row,++step)
+   }
   }
+  assert.equal(step,visits)
+  console.log('FLOW_VERIFIED',visits,digest)
  }
- assert.equal(step,visits)
- console.log('FLOW_VERIFIED',visits,digest)
  filled=0
  report({phase:'outputseed',step:0,of:perPhase,unit:'messages'})
  for(const kind of cases){

@@ -53,8 +53,10 @@ for key in next middle base; do
 done
 if cmp -s next/index.html middle/index.html; then echo "missing UI delta"; exit 1; fi
 printf '%s\n' '::orx:: {"phase":"smoke","step":0,"of":1,"unit":"checks"}'
-ORX_BENCH_ROOT="$check" node benchmarks/flow/compare.mjs --smoke
+ORX_BENCH_ROOT="$check" node benchmarks/flow/compare.mjs --smoke --output-only
 ORX_BENCH_ROOT="$entryCheck" node benchmarks/flow/sidebar.mjs --smoke
 printf '%s\n' '::orx:: {"step":1}'
-node benchmarks/flow/compare.mjs
-ORX_BENCH_ROOT="$entry" node benchmarks/flow/sidebar.mjs
+status=0
+ORX_BENCH_ROOT="$entry" node benchmarks/flow/sidebar.mjs || status=$?
+node benchmarks/flow/compare.mjs --output-only || status=$?
+exit "$status"

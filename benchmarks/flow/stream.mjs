@@ -57,28 +57,53 @@ export function checkStream(events,last,expected,timing,after,before){
 
 export function observeStream({body,label}){
  window.result=null
+ window.streamTrace={started:false}
  window.addEventListener('keydown',function start(event){
   if(event.key!=='Enter'||!event.isTrusted)return
   window.removeEventListener('keydown',start,true)
   const begin=performance.now(),changes=[]
-  let firstAt,complete=false
+  const trace=window.streamTrace={started:true,changes,frames:0}
+  let firstAt,complete=false,previousTail=false
   const frame=()=>{
    const p=Array.from(document.querySelectorAll('.chat-thread p')).findLast(p=>p.textContent.startsWith(label))
+   trace.frames++
+   const now=performance.now()-begin
+   if(trace.visible!==undefined&&now-trace.visible>=1000){
+    window.result={first:changes[0].at,firstAt,...trace,tailStable:null}
+    return
+   }
+   if(p?.textContent===body)trace.dom??=now
    if(p&&p.checkVisibility()){
     const b=p.getBoundingClientRect(),area=p.closest('.chat-thread').getBoundingClientRect()
     if(b.width>0&&b.height>0&&b.bottom>Math.max(0,area.top)&&b.top<Math.min(innerHeight,area.bottom)){
-     const text=p.textContent,at=performance.now()-begin
+     const text=p.textContent,at=now
      if(!body.startsWith(text)||text.length<(changes.at(-1)?.length??0))throw Error('unexpected stream content')
      firstAt??=Date.now()
      if(changes.at(-1)?.length!==text.length)changes.push({at,length:text.length})
      if(text===body){
-      if(complete){window.result={first:changes[0].at,firstAt,visible:at,changes};return}
+      const range=document.createRange()
+      const end=p.lastChild
+      if(end?.nodeType===Node.TEXT_NODE&&end.length){
+       range.setStart(end,end.length-1)
+       range.setEnd(end,end.length)
+      }else range.selectNodeContents(p)
+      const bounds=range.getClientRects()
+      const glyph=bounds.item(bounds.length-1)
+      const tail=Boolean(glyph&&glyph.top>=Math.max(0,area.top)&&glyph.bottom<=Math.min(innerHeight,area.bottom))
+      if(tail)trace.tailFirst??=at
+      if(complete)trace.visible??=at
+      if(tail&&previousTail){
+       window.result={first:changes[0].at,firstAt,...trace,tailStable:at}
+       return
+      }
+      previousTail=tail
       complete=true
       requestAnimationFrame(frame)
       return
      }
     }
    }
+   previousTail=false
    complete=false
    requestAnimationFrame(frame)
   }
