@@ -139,7 +139,7 @@ impl Chats {
         } else if let Some(leaf) = session.active_leaf_id.as_deref() {
             let snapshot = store.begin_read()?;
             let mut point = (None, None);
-            turns::db::visit_branch_until(&store, session_id, leaf, None, |message, _| {
+            turns::db::visit_branch_until(&store, session_id, leaf, None, None, |message, _| {
                 if forks {
                     let Some((resume, at)) = native_fork_point(message, &agent.harness) else {
                         return Ok(false);

@@ -538,6 +538,7 @@ pub fn visit_branch_until(
     session: &str,
     leaf: &str,
     tool: Option<&str>,
+    mut checkpoint_session: Option<&str>,
     mut visit: impl FnMut(&BranchMessage, bool) -> Result<bool>,
 ) -> Result<()> {
     use diesel::sqlite::expression::dsl::{json_array_length, json_extract_string};
@@ -580,10 +581,14 @@ pub fn visit_branch_until(
             &id,
             tool,
             limit,
+            checkpoint_session,
         )?;
         for NativeAncestor { message, possible } in page {
             if seen.contains(&message.id) || visit(&message, possible)? {
                 return Ok(());
+            }
+            if message.result_native_session_id.as_deref() == checkpoint_session {
+                checkpoint_session = None;
             }
             seen.insert(message.id);
             next = message.parent_id;

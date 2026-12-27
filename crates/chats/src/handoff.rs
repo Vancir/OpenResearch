@@ -305,6 +305,10 @@ fn position_for(store: &Store, session: &StoredChatSession, scan: Scan) -> Resul
         &session.id,
         leaf,
         Some(SWITCH_TOOL),
+        session
+            .native_session_id
+            .as_deref()
+            .filter(|_| session.native_fork_at.is_none()),
         |message, possible| {
             let foreign = message
                 .native_harness

@@ -148,6 +148,7 @@ pub fn native_ancestor_page<T: diesel::QueryableByName<Sqlite> + 'static>(
     leaf: &str,
     tool: Option<&str>,
     limit: i64,
+    checkpoint_session: Option<&str>,
 ) -> QueryResult<Vec<T>> {
     use diesel::sql_types::Nullable;
     diesel::sql_query(
@@ -161,6 +162,7 @@ pub fn native_ancestor_page<T: diesel::QueryableByName<Sqlite> + 'static>(
                         OR json_extract(m.parts_json, '$[0].tool') IS ? END, chain.depth + 1
             FROM chain JOIN chat_messages m ON m.id = chain.parent_id
             WHERE m.session_id = ? AND chain.depth < ?
+              AND (chain.result_native_session_id IS NULL OR chain.result_native_session_id IS NOT ?)
         )
         SELECT * FROM chain WHERE depth > 0 ORDER BY depth",
     )
@@ -169,5 +171,6 @@ pub fn native_ancestor_page<T: diesel::QueryableByName<Sqlite> + 'static>(
     .bind::<Nullable<Text>, _>(tool)
     .bind::<Text, _>(session)
     .bind::<BigInt, _>(limit)
+    .bind::<Nullable<Text>, _>(checkpoint_session)
     .load(conn)
 }
