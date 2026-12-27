@@ -232,7 +232,6 @@ pub(super) fn walk_branch_until(
     session: &str,
     leaf: &str,
     page_size: usize,
-    seen: &mut HashSet<String>,
     mut visit: impl FnMut(store_sql::ChatAncestor) -> bool,
 ) -> Result<()> {
     let mut next = Some(leaf.to_owned());
@@ -240,14 +239,9 @@ pub(super) fn walk_branch_until(
         let page = store_sql::chat_ancestor_page(conn, session, &id, page_size as i64)?;
         next = page.last().and_then(|row| row.parent_id.clone());
         for row in page {
-            if seen.contains(&row.id) {
-                return Ok(());
-            }
-            let id = row.id.clone();
             if visit(row) {
                 return Ok(());
             }
-            seen.insert(id);
         }
     }
     Ok(())
@@ -260,18 +254,15 @@ pub fn branch_metadata_until(
     mut stop: impl FnMut(&store_sql::ChatAncestor) -> bool,
 ) -> Result<Vec<store_sql::ChatAncestor>> {
     let mut path = Vec::new();
-    walk_branch_until(
-        &mut store.conn(),
-        session,
-        leaf,
-        BRANCH_PAGE,
-        &mut HashSet::new(),
-        |row| {
-            let done = stop(&row);
-            path.push(row);
-            done
-        },
-    )?;
+    let mut seen = HashSet::new();
+    walk_branch_until(&mut store.conn(), session, leaf, BRANCH_PAGE, |row| {
+        if !seen.insert(row.id.clone()) {
+            return true;
+        }
+        let done = stop(&row);
+        path.push(row);
+        done
+    })?;
     path.reverse();
     Ok(path)
 }

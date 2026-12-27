@@ -1,52 +1,136 @@
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 
 use diesel::prelude::*;
 use store::{BranchScope, Store};
 use system::error::Result;
+use uuid::Uuid;
 
 use super::links::{load_branch_messages, walk_branch_until, BRANCH_PAGE};
 
-const MAX_VISITED: usize = 8192;
-const MAX_CONTINUATIONS: usize = 8;
+const CACHE_BYTES: usize = 512 * 1024;
+const MAX_CONTINUATIONS: usize = 16;
 const MAX_APPENDED: i64 = 8;
+
+#[derive(Default)]
+struct PathIndex {
+    messages: HashMap<Uuid, i64>,
+    other: HashMap<Box<str>, i64>,
+    text_bytes: usize,
+    head: i64,
+}
+
+fn message_uuid(id: &str) -> Option<Uuid> {
+    let suffix = id.strip_prefix("msg_")?;
+    let uuid = Uuid::try_parse(suffix).ok()?;
+    (uuid.hyphenated().encode_lower(&mut Uuid::encode_buffer()) == suffix).then_some(uuid)
+}
+
+impl PathIndex {
+    fn position(&self, id: &str) -> Option<i64> {
+        match message_uuid(id) {
+            Some(key) => self.messages.get(&key),
+            None => self.other.get(id),
+        }
+        .copied()
+    }
+
+    fn visit(&mut self, id: &str, position: i64) -> bool {
+        if let Some(key) = message_uuid(id) {
+            return *self.messages.entry(key).or_insert(position) == position;
+        }
+        if let Some(previous) = self.other.get(id) {
+            return *previous == position;
+        }
+        self.text_bytes += id.len();
+        self.other.insert(id.into(), position);
+        true
+    }
+}
 
 struct Continuation {
     scope: BranchScope,
     session: String,
     leaf: String,
-    cursor: String,
-    seen: HashSet<String>,
+    path: PathIndex,
 }
 
 static CONTINUATIONS: Mutex<Vec<Continuation>> = Mutex::new(Vec::new());
 
 impl Continuation {
+    fn resume(
+        store: &Store,
+        scope: &BranchScope,
+        session: &str,
+        leaf: Option<&str>,
+        before: Option<&str>,
+    ) -> Result<Option<(PathIndex, i64)>> {
+        let Some(leaf) = leaf else {
+            return Ok(None);
+        };
+        let mut entry = {
+            let mut recent = CONTINUATIONS.lock().unwrap_or_else(PoisonError::into_inner);
+            let Some(index) = recent
+                .iter()
+                .position(|entry| &entry.scope == scope && entry.session == session)
+            else {
+                return Ok(None);
+            };
+            recent.remove(index)
+        };
+        let Some(position) = entry.path.position(before.unwrap_or(leaf)) else {
+            return Ok(None);
+        };
+        if !entry.reaches_previous_leaf(store, leaf)? {
+            return Ok(None);
+        }
+        Ok(Some((entry.path, position)))
+    }
+
     fn reaches_previous_leaf(&mut self, store: &Store, leaf: &str) -> Result<bool> {
         if leaf == self.leaf {
             return Ok(true);
         }
         let rows =
             store_sql::chat_ancestor_page(&mut store.conn(), &self.session, leaf, MAX_APPENDED)?;
-        for row in rows {
-            if row.id == self.cursor || self.seen.len() >= MAX_VISITED || !self.seen.insert(row.id)
-            {
-                break;
-            }
-            if row.parent_id.as_deref() == Some(&self.leaf) {
-                return Ok(true);
+        let Some(last) = rows
+            .iter()
+            .position(|row| row.parent_id.as_deref() == Some(&self.leaf))
+        else {
+            return Ok(false);
+        };
+        for row in rows[..=last].iter().rev() {
+            self.path.head -= 1;
+            if !self.path.visit(&row.id, self.path.head) {
+                return Ok(false);
             }
         }
-        Ok(false)
+        Ok(true)
+    }
+
+    fn estimated_bytes(&self) -> usize {
+        fn table_bytes<K>(map: &HashMap<K, i64>) -> usize {
+            map.capacity().next_power_of_two() * (size_of::<(K, i64)>() + 1)
+        }
+
+        size_of::<Self>()
+            + self.session.capacity()
+            + self.leaf.capacity()
+            + table_bytes(&self.path.messages)
+            + table_bytes(&self.path.other)
+            + self.path.text_bytes
     }
 
     fn remember(self) {
+        if self.estimated_bytes() > CACHE_BYTES {
+            return;
+        }
         let mut recent = CONTINUATIONS.lock().unwrap_or_else(PoisonError::into_inner);
         recent.retain(|entry| entry.session != self.session);
         recent.push(self);
-        let mut visited: usize = recent.iter().map(|entry| entry.seen.len()).sum();
-        while recent.len() > MAX_CONTINUATIONS || visited > MAX_VISITED {
-            visited -= recent.remove(0).seen.len();
+        let mut bytes: usize = recent.iter().map(Self::estimated_bytes).sum();
+        while recent.len() > MAX_CONTINUATIONS || bytes > CACHE_BYTES {
+            bytes -= recent.remove(0).estimated_bytes();
         }
     }
 }
@@ -60,24 +144,15 @@ pub fn transcript_page(
 ) -> Result<(Vec<super::StoredChatMessage>, bool)> {
     use super::schema::chat_messages as m;
     let scope = store.branch_scope()?;
-    let cached = before.and_then(|cursor| {
-        let mut recent = CONTINUATIONS.lock().unwrap_or_else(PoisonError::into_inner);
-        let index = recent.iter().position(|entry| {
-            entry.scope == scope && entry.session == session && entry.cursor == cursor
-        })?;
-        Some(recent.remove(index))
-    });
-    let resume = match (cached, leaf) {
-        (Some(mut entry), Some(leaf)) => entry.reaches_previous_leaf(store, leaf)?.then_some(entry),
-        _ => None,
-    };
-    let start = if resume.is_some() { before } else { leaf };
-    let page_size = match (&resume, before) {
-        (Some(_), _) => limit.saturating_add(2).min(BRANCH_PAGE),
-        (_, None) => limit.saturating_add(1).min(BRANCH_PAGE),
+    let resume = Continuation::resume(store, &scope, session, leaf, before)?;
+    let resumed = resume.is_some();
+    let start = if resumed { before.or(leaf) } else { leaf };
+    let page_size = match (before, resumed) {
+        (None, _) => limit.saturating_add(1).min(BRANCH_PAGE),
+        (_, true) => limit.saturating_add(2).min(BRANCH_PAGE),
         _ => BRANCH_PAGE,
     };
-    let mut seen = resume.map(|last| last.seen).unwrap_or_default();
+    let (mut path, mut position) = resume.unwrap_or_default();
     let mut page = Vec::new();
     let mut older = false;
     let mut select = |row: store_sql::ChatAncestor| {
@@ -100,17 +175,14 @@ pub fn transcript_page(
     };
     let mut found = false;
     if let Some(start) = start {
-        walk_branch_until(
-            &mut store.conn(),
-            session,
-            start,
-            page_size,
-            &mut seen,
-            |row| {
-                found = true;
-                select(row)
-            },
-        )?;
+        walk_branch_until(&mut store.conn(), session, start, page_size, |row| {
+            if !path.visit(&row.id, position) {
+                return true;
+            }
+            position += 1;
+            found = true;
+            select(row)
+        })?;
     }
     if !found {
         let rows = m::table
@@ -135,15 +207,13 @@ pub fn transcript_page(
     }
     page.reverse();
     let messages = load_branch_messages(store, session, &page)?;
-    if found && older && seen.len() <= MAX_VISITED {
-        if let (Some(leaf), Some(first)) = (leaf, messages.first()) {
-            seen.remove(&first.id);
+    if found && (older || resumed) {
+        if let Some(leaf) = leaf {
             Continuation {
                 scope,
                 session: session.to_owned(),
                 leaf: leaf.to_owned(),
-                cursor: first.id.clone(),
-                seen,
+                path,
             }
             .remember();
         }
