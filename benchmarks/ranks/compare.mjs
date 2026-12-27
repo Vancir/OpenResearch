@@ -4,9 +4,13 @@ import {setTimeout as delay} from 'node:timers/promises'
 import {createHash} from 'node:crypto'
 import assert from 'node:assert/strict'
 const smoke=process.argv.includes('--smoke')
-const keys=['current','next']
-const orders=[keys,keys.toReversed()]
-const binary=key=>smoke?process.env['ORX_'+key.toUpperCase()]:resolve(key,'orx')
+const keys=['current','equal','next']
+const orders=keys.flatMap((_,i)=>{
+ const order=keys.slice(i).concat(keys.slice(0,i))
+ return [order,order.toReversed()]
+})
+const variant=key=>key==='equal'?'current':key
+const binary=key=>smoke?process.env['ORX_'+variant(key).toUpperCase()]:resolve(variant(key),'orx')
 const sum=values=>values.reduce((a,b)=>a+b,0)
 const p95=values=>values.toSorted((a,b)=>a-b)[Math.ceil(values.length*.95)-1]
 process.env.TEST_PARALLEL_INDEX='24'
@@ -74,22 +78,51 @@ try{
  let n=0
  const first=smoke?31:130
  const mini=21
- const initial=first+9*mini+2*31
+ const initial=first+9*mini+keys.length*31
  report({phase:'short',step:0,of:initial,unit:'messages'})
  const advance=()=>{if(++n%32===0||n===initial)report({step:n})}
  const solo=await extend(await create(),0,first,advance)
  for(let i=0;i<9;i++)small.push(await extend(await create(),0,mini,advance))
  for(const key of keys)snapshot.push(await extend(await create(),0,31,advance))
  let index=0
- async function trial(name,key,j,rotation,{limit=10,serial=false,lead=0}={}){
+ async function trial(name,key,j,rotation,{limit=10,serial=false,lead=0,parallel=false}={}){
+  orx.env.ORX_BENCH_BYTES=key==='equal'?'1':'0'
   await orx.restart('SIGTERM',{binary:binary(key)})
-  const {result:{pages,wall},lines}=await probe({rotation,serial,lead,limit})
+  const {result:{pages,wall,pairs},lines}=await probe({rotation,serial,lead,parallel,limit})
   const logs=lines.filter(l=>l.startsWith('VISIT ')).map(l=>l.split(' '))
   const reads=lines.filter(l=>l.startsWith('READ_TX ')).map(l=>l.split(' '))
   assert.equal(pages.length,rotation.length)
   const events=pages.flatMap((rows,i)=>rows.map((r,k)=>({...r,i,k}))).sort((a,b)=>a.start-b.start)
   assert.equal(events.length,logs.length)
   assert.equal(events.length,reads.length)
+  assert.equal(pairs,parallel?pages[0].length-lead:0)
+  let txOverlap=0,rpcOverlap=0
+  const byWave=(i,k)=>!parallel?k:i===0?k:k+lead
+  if(parallel){
+   const anchors=new Map()
+   for(const event of events){
+    const {i,k}=event
+    const ids=rotation[i].ids
+    const anchor=ids[ids.length-k*limit]??'-'
+    if(!anchors.has(anchor))anchors.set(anchor,[])
+    anchors.get(anchor).push(event)
+   }
+   const timing=reads.map(([,chat,open,close,a,b])=>{assert.equal(chat,rotation[0].chatId);assert(+open<=+a&&+a<=+b&&+b<=+close);return [+a,+b]}).sort((a,b)=>a[0]-b[0])
+   for(let k=0;k<pairs;k++){
+    const q=lead+2*k
+    const [a,b]=timing.slice(q,q+2)
+    if(b[0]<a[1])txOverlap++
+    const l=pages[0][lead+k],r=pages[1][k]
+    if(Math.max(l.start,r.start)<Math.min(l.end,r.end))rpcOverlap++
+   }
+   assert.equal(rpcOverlap,pairs)
+   logs.forEach((log,j)=>{
+    const event=anchors.get(log[6].slice(0,12))?.shift()
+    assert(event)
+    assert.equal(byWave(event.i,event.k),byWave(events[j].i,events[j].k))
+    event.log=log
+   })
+  }
   const hashes=pages.map((list,i)=>{
    const {chatId,ids}=rotation[i]
    assert.equal(list.length,Math.ceil(ids.length/limit))
@@ -102,7 +135,9 @@ try{
   const counts=rotation.map(()=>({rows:0,hits:0,misses:[]}))
   let cache=0
   for(const [i,row] of events.entries()){
-   const [,id,hit,visited,decoded,memory]=logs[i]
+   const [,id,hit,visited,decoded,memory,bookmark]=row.log??logs[i]
+   const ids=rotation[row.i].ids
+   assert.equal(bookmark.slice(0,12),ids[ids.length-row.k*limit]??'-')
    const [,chat,a,b]=reads[i]
    assert.equal(id,rotation[row.i].chatId)
    assert.equal(chat,id)
@@ -116,14 +151,17 @@ try{
    if(row.k&&!+hit)count.misses.push(row.k*limit)
    cache=Math.max(cache,+memory)
   }
-  if(key==='next')assert(cache<=512*1024)
+  if(key!=='current')assert(cache<=512*1024)
   const ms=events.map(e=>e.elapsed)
   const rss=smoke?null:Number(readFileSync('/proc/'+orx.pid()+'/status','utf8').match(/^VmHWM:\s+(\d+) kB/m)[1])/1024
-  const sample={name,key,j,limit,lead,serial,length:rotation[0].ids.length,hashes,counts,wall,rss,cache,all:sum(ms),p95:p95(ms),first3:sum(ms.slice(0,3)),first10:sum(ms.slice(0,10)),last:ms.at(-1),bytes:sum(events.map(e=>e.bytes)),pages:ms.length,rows:sum(counts.map(r=>r.rows)),hits:sum(counts.map(r=>r.hits))}
-  assert(wall>=sample.all-1e-6&&cache>0)
+  const sample={name,key,j,limit,lead,serial,length:rotation[0].ids.length,parallel,pairs,rpcOverlap,txOverlap,hashes,counts,wall,rss,cache,all:sum(ms),p95:p95(ms),first3:sum(ms.slice(0,3)),first10:sum(ms.slice(0,10)),last:ms.at(-1),bytes:sum(events.map(e=>e.bytes)),pages:ms.length,rows:sum(counts.map(r=>r.rows)),hits:sum(counts.map(r=>r.hits))}
+  assert(wall*(parallel?2:1)>=sample.all-1e-6&&cache>0)
   console.log(smoke?'CHECK_CAP':'CAP',JSON.stringify(sample))
   const m={}
-  for(const stat of ['all','rows','cache']){
+  const fields=parallel?['wall','txOverlap']:['all']
+  if(['nine','rotate0','triple','rotate3','dual'].includes(name))fields.push('rows')
+  if(['triple','rotate3'].includes(name))fields.push('cache')
+  for(const stat of fields){
    const id=[key,name,stat].join('_')
    const history=metrics[id]??=[]
    history.push(sample[stat])
@@ -134,19 +172,19 @@ try{
  }
  async function compare(phase,groups){
   index=0
-  report({phase,step:0,of:rounds*2*groups.length,unit:'visits'})
+  report({phase,step:0,of:rounds*keys.length*groups.length,unit:'visits'})
   for(let j=0;j<rounds;j++){
    for(let k=0;k<groups.length;k++){
     const i=(k+j)%groups.length
     const [name,rotation,opts]=groups[i]
-    for(const key of orders[(i+j)%2])await trial(name,key,j,rotation,opts)
+    for(const key of orders[(i+j)%orders.length])await trial(name,key,j,rotation,opts)
    }
   }
  }
  await compare('controls',[['short',[solo]],['eight',small.slice(0,8)],['nine',small]])
  let previous=0
  for(const [i,length] of targets.entries()){
-  const size=2*(length-previous)
+  const size=2*(length-previous)+(i===0?length:0)
   let done=0
   const step=()=>{if(++done%32===0||done===size)report({step:done})}
   report({phase:'fill'+i,step:0,of:size,unit:'messages'})
@@ -154,14 +192,16 @@ try{
   for(const path of pair)paths.push(await extend(path,previous,length,step))
   previous=length
   const groups=[['rotate'+i,paths]]
-  if(i===targets.length-1)groups.push(['serial',paths,{serial:true}],['dual',[paths[0],paths[0]],{lead:2}],['wide',paths,{limit:50}])
+  if(i===0)groups.push(['triple',[...paths,await extend(await create(),0,length,step)]])
+  if(i===targets.length-1)groups.push(['parallel',[paths[0],paths[0]],{lead:2,parallel:true}],['serial',paths,{serial:true}],['dual',[paths[0],paths[0]],{lead:2}],['wide',paths,{limit:50}])
   await compare('size'+i,groups)
  }
- report({phase:'snapshot',step:0,of:2,unit:'checks'})
+ report({phase:'snapshot',step:0,of:keys.length,unit:'checks'})
  for(const [i,key] of keys.entries()){
   const gate=resolve(orx.root,'gate-'+key)
   mkdirSync(gate)
   const target=snapshot[i]
+  orx.env.ORX_BENCH_BYTES=key==='equal'?'1':'0'
   orx.env.ORX_BENCH_GATE=gate
   orx.env.ORX_BENCH_SESSION=target.chatId
   await orx.restart('SIGTERM',{binary:binary(key)})
@@ -175,7 +215,7 @@ try{
   assert.equal(reads.length,4)
   assert.equal(updates.length,17)
   assert.deepEqual(hit,[0,1,0,0])
-  assert(reads[0][0]<updates[0][1]&&updates[0][2]<reads[0][1])
+  assert(reads[0][2]<updates[0][1]&&updates[0][2]<reads[0][3])
   assert(updates[7][2]<reads[1][0]&&reads[1][1]<updates[8][1]&&updates[16][2]<reads[2][0])
   console.log(smoke?'CHECK_SNAPSHOT':'SNAPSHOT',JSON.stringify({key,reads,updates,hit,leaves:[target.leaf,committed],hashes:pages.map(p=>p.hash)}))
   report({step:i+1})

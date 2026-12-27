@@ -16,13 +16,24 @@ assert.equal(readFileSync(file,'utf8').includes('struct PathIndex'),ranked)
 const appended='store_sql::chat_ancestor_page(&mut store.conn(), &self.session, leaf, MAX_APPENDED)?;'
 inject(file,appended,appended+' super::links::VISITS.set(super::links::VISITS.get()+rows.len());')
 const begin='let scope = store.branch_scope()?;'
-inject(file,begin,'super::links::VISITS.set(0); let continued=before.is_some(); '+begin)
+inject(file,begin,'super::links::VISITS.set(0); let continued=before.is_some(); let bookmark=before.unwrap_or("-"); '+begin)
 const start=ranked?'let resumed = resume.is_some();':'let start = if resume.is_some()'
 inject(file,start,'let hit=usize::from(continued && resume.is_some()); '+start)
 const finish='Ok((messages, older))'
 const size=ranked?'e.estimated_bytes()':'std::mem::size_of_val(e)+e.session.capacity()+e.leaf.capacity()+e.cursor.capacity()+e.seen.capacity().next_power_of_two()*(std::mem::size_of::<String>()+1)+40*e.seen.len()'
+if(!ranked){
+ const budget='let mut visited: usize = recent.iter().map(|entry| entry.seen.len()).sum();'
+ inject(file,budget,`static EQUAL: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("ORX_BENCH_BYTES").as_deref()==Ok("1"));
+ if *EQUAL {
+     let charge=|e:&Self| ${size};
+     let mut bytes:usize=recent.iter().map(charge).sum();
+     while recent.len()>16 || bytes>512*1024 {bytes-=charge(&recent.remove(0));}
+     return;
+ }
+ `+budget)
+}
 inject(file,finish,`let bytes=CONTINUATIONS.lock().unwrap_or_else(PoisonError::into_inner).iter().map(|e| ${size}).sum::<usize>();
-eprintln!("VISIT {} {} {} {} {}",session,hit,super::links::VISITS.get(),messages.len(),bytes); `+finish)
+eprintln!("VISIT {} {} {} {} {} {}",session,hit,super::links::VISITS.get(),messages.len(),bytes,bookmark); `+finish)
 
 const read='crates/chats/src/delegation.rs'
 const write='crates/chats/src/shell.rs'
@@ -38,8 +49,9 @@ inject(read,'read.commit()?;', `let leaf_now = || store.get_chat_session(session
 if check_snapshot && Some(leaf_now()?) != session.active_leaf_id {
     return Err(anyhow!("Active leaf changed within the read snapshot"));
 }
+let precommit=bench_ns();
 read.commit()?;
-eprintln!("READ_TX {} {} {}",session_id,opened,bench_ns());
+eprintln!("READ_TX {} {} {} {} {}",session_id,opened,bench_ns(),snapshot_started,precommit);
 if check_snapshot {
     let fresh = store.begin_read()?;
     let updated = leaf_now()?;
@@ -51,7 +63,8 @@ if check_snapshot {
 inject(write,'let tx = store.begin_immediate()?;', 'let waiting=crate::delegation::bench_ns(); let tx = store.begin_immediate()?; let acquired=crate::delegation::bench_ns();')
 inject(write,'tx.commit()?;', 'tx.commit()?; eprintln!("WRITE_TX {} {} {} {}", session_id, waiting, acquired, crate::delegation::bench_ns());')
 const snapshot='let (selected, older) = turns::db::transcript_page('
-inject(read,snapshot,`static GATE: std::sync::LazyLock<Option<(String,std::path::PathBuf)>> = std::sync::LazyLock::new(|| {
+inject(read,snapshot,`let snapshot_started=bench_ns();
+static GATE: std::sync::LazyLock<Option<(String,std::path::PathBuf)>> = std::sync::LazyLock::new(|| {
     Some((std::env::var("ORX_BENCH_SESSION").ok()?, std::env::var_os("ORX_BENCH_GATE")?.into()))
 });
 static FIRST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);

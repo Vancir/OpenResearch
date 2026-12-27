@@ -6,8 +6,9 @@ import {setTimeout as delay} from 'node:timers/promises'
 import assert from 'node:assert/strict'
 import {once} from 'node:events'
 const [input,output]=process.argv.slice(2)
-const {chatId,ids,url,limit,rotation,serial,lead,gate,leaf}=JSON.parse(readFileSync(input))
+const {chatId,ids,url,limit,rotation,serial,lead,parallel,gate,leaf}=JSON.parse(readFileSync(input))
 const hash=value=>createHash('sha256').update(value).digest('hex')
+function connect(){
 const child=spawn('orx',['mcp'],{stdio:['pipe','pipe','inherit']})
 const exited=once(child,'exit')
 const lines=createInterface({input:child.stdout})[Symbol.asyncIterator]()
@@ -25,9 +26,15 @@ async function call(method,params){
  return {result:response.result,elapsed,start,end}
 }
 const page=(before,session=chatId)=>call('tools/call',{name:'read',arguments:{chatId:session,before,...(limit===10?{}:{limit})}})
+return {page,call,async close(){
+ child.stdin.end()
+ assert.deepEqual(await exited,[0,null])
+}}
+}
+const clients=Array.from({length:parallel?2:1},connect)
 const results=[]
-async function next(session,list,end,record){
- const {result,elapsed,start:sent,end:received}=await page(list[end],session)
+async function next(session,list,end,record,index=0){
+ const {result,elapsed,start:sent,end:received}=await clients[index].page(list[end],session)
  const text=result.content[0].text
  const refs=Array.from(text.matchAll(/^(msg_[a-f0-9]{8}) /gm),m=>m[1])
  const start=Math.max(0,end-limit)
@@ -41,7 +48,7 @@ async function next(session,list,end,record){
  return start
 }
 try{
- await call('initialize',{protocolVersion:'2025-06-18',capabilities:{},clientInfo:{name:'e2e',version:'1'}})
+ await Promise.all(clients.map(client=>client.call('initialize',{protocolVersion:'2025-06-18',capabilities:{},clientInfo:{name:'e2e',version:'1'}})))
  if(gate){
   const route=url+'/api/chat/sessions/'+chatId
   const headers={origin:url,'content-type':'application/json'}
@@ -82,9 +89,18 @@ try{
   const started=performance.now()
   const take=async i=>{
    const chat=rotation[i]
-   remaining[i]=await next(chat.chatId,chat.ids,remaining[i],pages[i])
+   remaining[i]=await next(chat.chatId,chat.ids,remaining[i],pages[i],parallel?i:0)
   }
   for(let i=0;i<lead;i++)await take(0)
+  let pairs=0
+  if(parallel){
+   assert.equal(rotation.length,2)
+   assert.equal(rotation[0].chatId,rotation[1].chatId)
+   while(remaining.every(n=>n>0)){
+    await Promise.all([take(0),take(1)])
+    pairs++
+   }
+  }
   while(remaining.some(n=>n>0)){
    for(let step=0;step<rotation.length;step++){
     const i=lead?1-step:step
@@ -94,9 +110,8 @@ try{
     }
    }
   }
-  writeFileSync(output,JSON.stringify({pages,wall:performance.now()-started}))
+  writeFileSync(output,JSON.stringify({pages,pairs,wall:performance.now()-started}))
  }
 }finally{
- child.stdin.end()
- assert.deepEqual(await exited,[0,null])
+ await Promise.all(clients.map(client=>client.close()))
 }
