@@ -28,7 +28,7 @@ function measure(step,row,names){
  for(const name of names){
   if(row[name]===undefined)continue
   assert(Number.isFinite(row[name])&&row[name]>=0)
-  const id=row.key+'_'+name+'_'+row.size
+  const id=[row.key,row.size,name].join('_')
   const data=metrics[id]??=[]
   data.push(row[name])
   m[id]=median(data)
@@ -64,7 +64,7 @@ async function idle(path){
 }
 let project
 const create=async()=>root+(await orx.api('/api/chat/sessions',{projectId:project.id})).session.id
-async function prepare(size,total,distance,replica){
+async function prepare(size,total,distance,after,replica){
  const path=await create()
  const image=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64')
  const upload=await fetch(orx.url+'/api/chat/attachments?name=curve.png',{method:'POST',headers:{origin:orx.url},body:image})
@@ -87,31 +87,40 @@ async function prepare(size,total,distance,replica){
  else await orx.api(path+'/fork',{messageId:head,text:'Initial trial.'})
  const {activeLeafId:confirmed,harness,nativeConfiguration}=await idle(path)
  assert(harness.startsWith('acp:')&&nativeConfiguration.sessionId)
- await append(distance)
+ await append(distance-after)
  await orx.api(path,{harness:'codex'},'PATCH')
+ await append(after)
  agent.script('Review image.',[{say:'Codex checkpoint.'}])
  await orx.api(path+'/message',{text:'Review image.',attachments:[{fileName,displayName:'curve.png'}]})
  await idle(path)
  const {messages}=await orx.api(path+'/messages')
  assert.equal(messages.length,total+3)
  assert.equal(messages[total-distance-1].id,confirmed)
+ const checkpoint=messages[total-distance-1]
+ assert.equal(checkpoint.role,'assistant')
+ assert(JSON.stringify(checkpoint.parts).includes('Confirmed checkpoint.'))
+ const outbound=messages[total-after]
+ assert(JSON.stringify(outbound.parts).includes('provider_switch'))
+ for(let i=total-distance;i<messages.length;i++)assert.equal(messages[i].parentId,messages[i-1].id)
  assert.equal(messages[total-distance-2].parentId??null,distance?messages[total-distance-3].id:null)
  assert(JSON.stringify(messages.at(-2)).includes('curve.png'))
  assert(JSON.stringify(messages.at(-1)).includes('Codex checkpoint.'))
- console.log('TREE',JSON.stringify({size,confirmed,count:messages.length,bytes:Buffer.byteLength(JSON.stringify(messages))}))
+ console.log('TREE',JSON.stringify({size,confirmed,distance,after,outbound:outbound.id,count:messages.length,bytes:Buffer.byteLength(JSON.stringify(messages))}))
  return {path,harness,native:nativeConfiguration.sessionId,confirmed,anchor:messages.at(-2).id}
 }
-async function compare(writer,size,total,distance){
+async function compare(writer,size,total,distance,after=0){
+ assert(after>=0&&after<=distance&&distance<=total-2)
  const copies=size==='short'?rounds:1
  report({phase:'tree'+size,step:0,of:copies*(total-2),unit:'messages'})
  const chats=[]
- for(let n=0;n<copies;n++)chats.push(await prepare(size,total,distance,n))
+ for(let n=0;n<copies;n++)chats.push(await prepare(size,total,distance,after,n))
  report({phase:'return'+size,step:0,of:rounds*variants,unit:'visits'})
  let step=0,digest
  for(let j=0;j<rounds;j++){
   const {path,harness,native,confirmed,anchor}=chats[j%copies]
   if(copies>1)digest=undefined
   for(const key of orders[j%orders.length]){
+   console.log('BEGIN',JSON.stringify({size,key,j,distance,after}))
    if(copies>1?step%variants:step){
     await orx.api(path,{harness:'codex'},'PATCH')
     agent.script('Review image.',[{say:'Codex checkpoint.'}])
@@ -157,7 +166,8 @@ async function compare(writer,size,total,distance){
    assert.equal(user.role,'user')
    assert.equal(marker.role,'assistant')
    assert(JSON.stringify(marker.parts).includes('provider_switch'))
-   assert(actual.includes('Confirmed checkpoint.')&&actual.includes(confirmed.slice(0,12)))
+   assert(actual.includes('Confirmed checkpoint.'),'missing confirmed reply text')
+   assert(actual.includes(confirmed.slice(0,12)),'missing confirmed reply reference')
    assert(!actual.includes('Initial trial.')&&!actual.includes('Acknowledged.'))
    if(distance<2048){
     assert(actual.includes('curve.png')&&actual.includes('Review image.'))
@@ -177,12 +187,13 @@ async function compare(writer,size,total,distance){
     assert.equal(a.resume,native)
     assert.equal(a.at,null)
     assert(a.sql>0&&a.rows>=1&&a.fetched>=a.rows)
+    assert.equal(a.rows,after+3)
     const records=since(orx.log,offset).filter(x=>x.startsWith('SCAN ')).map(x=>JSON.parse(x.slice(x.indexOf('{'))))
     const record=records.find(r=>r.delivery&&r.since===confirmed)
     assert(record&&record.switched&&record.rows<=record.fetched)
     counters={selection:a.ns/1e6,visited:a.rows,fetched:a.fetched,sql:a.sql,scan:record.ns/1e6,scanRows:record.rows,scanFetched:record.fetched,bodies:record.bodies,scanSql:record.sql}
    }
-   measure(++step,{size,j,key,switchMs,delivery,send:delivery-switchMs,...overlap,...counters,rss,digest},['switchMs','delivery','fetched'])
+   measure(++step,{size,j,key,distance,after,switchMs,delivery,send:delivery-switchMs,...overlap,...counters,rss,digest},['switchMs','delivery','fetched'])
   }
  }
 }
@@ -195,8 +206,12 @@ try{
  project=await orx.createProject('switching')
  const writer=await create()
  await compare(writer,'short',16,0)
- if(small)await compare(writer,2,18,2)
- else for(const distance of [0,2048])await compare(writer,distance,4096,distance)
+ if(!small)await compare(writer,0,4096,0)
+ for(const distance of small?[2,64]:[64,2048]){
+  const total=small?distance+18:4096
+  await compare(writer,distance,total,distance)
+  await compare(writer,'after'+distance,total,distance,distance)
+ }
  assert.deepEqual(agent.finish(),[])
  console.log('VERIFIED',rounds)
 }finally{
