@@ -278,20 +278,28 @@ pub fn snapshot<'a>(
 }
 
 #[derive(Default)]
-pub struct Position {
-    pub since: Option<String>,
-    pub context_window: Option<u64>,
-    pub switched: bool,
+struct Position {
+    since: Option<String>,
+    context_window: Option<u64>,
+    switched: bool,
 }
 
-pub fn position_for(store: &Store, session: &StoredChatSession) -> Result<Position> {
+enum Scan {
+    Switch,
+    Position,
+}
+
+pub fn switched(store: &Store, session: &StoredChatSession) -> Result<bool> {
+    Ok(position_for(store, session, Scan::Switch)?.switched)
+}
+
+fn position_for(store: &Store, session: &StoredChatSession, scan: Scan) -> Result<Position> {
     let Some(leaf) = session.active_leaf_id.as_deref() else {
         return Ok(Position::default());
     };
     let snapshot = store.begin_read()?;
-    let unconfirmed = turns::db::unconfirmed_chat_replies(store, &session.id)?;
+    let mut unconfirmed = None;
     let mut position = Position::default();
-    let mut candidates = Vec::new();
     turns::db::visit_branch_until(
         store,
         &session.id,
@@ -308,27 +316,38 @@ pub fn position_for(store: &Store, session: &StoredChatSession) -> Result<Positi
                 && message.result_native_session_id == session.native_session_id
                 && (session.native_fork_at.is_none()
                     || message.result_native_message_id == session.native_fork_at)
-                && !unconfirmed.contains(&message.id)
             {
-                position.since = Some(message.id.clone());
-                return true;
+                let replies = match &unconfirmed {
+                    Some(replies) => replies,
+                    None => {
+                        unconfirmed.insert(turns::db::unconfirmed_chat_replies(store, &session.id)?)
+                    }
+                };
+                if !replies.contains(&message.id) {
+                    position.since = Some(message.id.clone());
+                    return Ok(true);
+                }
             }
             position.switched |= foreign;
-            if possible {
-                candidates.push(message.id.clone());
+            if matches!(scan, Scan::Switch) && foreign {
+                return Ok(true);
             }
-            false
-        },
-    )?;
-    for id in candidates {
-        let message = turns::Turns::message(store, &id)?
-            .ok_or_else(|| system::error::anyhow!("chat branch message unavailable"))?;
-        if let Some(part) = stored_to_wire(&message)
-            .parts
-            .into_iter()
-            .find(|part| part.tool.as_deref() == Some(SWITCH_TOOL))
-        {
+            if !possible || position.context_window.is_some() {
+                return Ok(false);
+            }
+            let message = turns::Turns::message(store, &message.id)?
+                .ok_or_else(|| system::error::anyhow!("chat branch message unavailable"))?;
+            let Some(part) = stored_to_wire(&message)
+                .parts
+                .into_iter()
+                .find(|part| part.tool.as_deref() == Some(SWITCH_TOOL))
+            else {
+                return Ok(false);
+            };
             position.switched = true;
+            if matches!(scan, Scan::Switch) {
+                return Ok(true);
+            }
             position.context_window = part
                 .state
                 .and_then(|state| state.input)
@@ -336,11 +355,9 @@ pub fn position_for(store: &Store, session: &StoredChatSession) -> Result<Positi
                     input["harness"].as_str() == Some(session.harness.to_string().as_str())
                 })
                 .and_then(|input| input["contextWindow"].as_u64());
-            if position.context_window.is_some() {
-                break;
-            }
-        }
-    }
+            Ok(false)
+        },
+    )?;
     snapshot.commit()?;
     Ok(position)
 }
@@ -567,7 +584,7 @@ pub fn turn_text(
         }
         text.push_str(flags);
     }
-    let position = position_for(store, session)?;
+    let position = position_for(store, session, Scan::Position)?;
     if position.switched || position.since.is_none() || session.native_fork_at.is_some() {
         let prompt = turn
             .user_message_id

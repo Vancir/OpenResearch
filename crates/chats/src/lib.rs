@@ -295,17 +295,24 @@ fn session_view(
     busy: bool,
     details: SessionDetails,
 ) -> ChatSessionView {
-    let native = store.and_then(|store| native_harness(store, s).ok().flatten());
-    let pending_handoff = native.is_some()
-        && store
-            .and_then(|store| handoff::position_for(store, s).ok())
-            .is_some_and(|position| position.switched);
+    let native = store.and_then(|store| {
+        native_harness(store, s)
+            .inspect_err(|error| eprintln!("orx up: native agent of {}: {error:#}", s.id))
+            .ok()
+            .flatten()
+    });
     let native = native.as_ref();
-    let native_configuration = native
-        .filter(|_| !pending_handoff)
-        .map(|(_, configuration)| configuration);
-    let native_options = native
-        .filter(|_| !pending_handoff)
+    let ready = native.filter(|_| {
+        store.is_some_and(|store| {
+            matches!(
+                handoff::switched(store, s)
+                    .inspect_err(|error| eprintln!("orx up: handoff of {}: {error:#}", s.id)),
+                Ok(false)
+            )
+        })
+    });
+    let native_configuration = ready.map(|(_, configuration)| configuration);
+    let native_options = ready
         .and_then(|(agent, configuration)| Some(agent.native_config()?.options(configuration)));
     let context_usage = s.context_usage_json.clone();
     let native_model = native_options

@@ -10,7 +10,7 @@ test('returning to an ACP agent hides its old models until the handoff is comple
   const { session } = await orx.api<{ session: { id: string; harness: string } }>('/api/chat/sessions', { projectId: project.id })
   const chat = `/api/chat/sessions/${session.id}`
   const sendTurn = async (text: string, answer: string) => {
-    agent.script(text, [{ say: answer }])
+    agent.script(text, [{ think: 'Checking provider_switch in a reply.' }, { say: answer }])
     await orx.api(`${chat}/message`, { text })
     await expect.poll(async () => (await orx.api<History>(`${chat}/messages`)).messages.at(-1)).toMatchObject({
       role: 'assistant', parts: expect.arrayContaining([expect.objectContaining({ text: answer })]),
