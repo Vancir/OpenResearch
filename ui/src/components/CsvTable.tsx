@@ -1,11 +1,8 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
-  columnFilteringFeature,
   columnResizingFeature,
   columnSizingFeature,
-  createFilteredRowModel,
   createSortedRowModel,
-  globalFilteringFeature,
   rowSortingFeature,
   sortFn_alphanumeric,
   sortFn_basic,
@@ -35,15 +32,9 @@ const features = tableFeatures({
   rowSortingFeature,
   sortedRowModel: createSortedRowModel(),
   sortFns: { alphanumeric: sortFn_alphanumeric, basic: sortFn_basic },
-  columnFilteringFeature,
-  globalFilteringFeature,
-  filteredRowModel: createFilteredRowModel(),
 });
 
 type Row = string[];
-
-const includesCell = (row: { original: Row }, columnId: string, query: string) =>
-  row.original[Number(columnId)]?.toLowerCase().includes(query) ?? false;
 
 function buildSchema(rows: Row[]) {
   const [head = [], ...body] = rows;
@@ -106,12 +97,12 @@ export function CsvTable({
     columns,
     data: body,
     columnResizeMode: "onChange" as const,
-    globalFilterFn: includesCell,
-    getColumnCanGlobalFilter: () => true,
-    state: { globalFilter },
-  }), [body, columns, globalFilter]));
+  }), [body, columns]));
 
-  const { rows } = table.getRowModel();
+  const sortedRows = table.getRowModel().rows;
+  const rows = useMemo(() => globalFilter
+    ? sortedRows.filter((row) => row.original.some((cell) => cell.toLowerCase().includes(globalFilter)))
+    : sortedRows, [sortedRows, globalFilter]);
   const leafColumns = table.getAllLeafColumns();
   const gutterWidth = Math.max(String(body.length).length * 8 + 20, 44);
   const totalWidth = gutterWidth + useMemo(() => table.getTotalSize(), [table]);

@@ -138,6 +138,14 @@ test('ragged CSV previews sort sparse numbers and keep fields beyond the header'
   await score.getByRole('button').click()
   await expect(score).toHaveAttribute('aria-sort', 'descending')
   await expect(first.getByRole('cell', { name: '2e2' })).toBeVisible()
+  const filter = page.getByRole('textbox', { name: 'Filter rows' })
+  await filter.fill(' EXTRA ')
+  await expect(table).toHaveAttribute('aria-rowcount', '2')
+  await expect(first.getByRole('rowheader')).toHaveText('3')
+  await filter.fill('10extra')
+  await expect(table).toHaveAttribute('aria-rowcount', '1')
+  await filter.clear()
+  await expect(first.getByRole('cell', { name: '2e2' })).toBeVisible()
 })
 
 test('find includes file references in rendered checkout Markdown', async ({ page, project, agent }) => {
