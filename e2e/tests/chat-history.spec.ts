@@ -77,10 +77,19 @@ test('MCP read pages backward only along the active branch', async ({ orx, proje
   const edited = await turn('Second attempt.', 'Verified result.', original[2]!.id)
   const cursor = edited[4]!.id.slice(0, 12)
   const reader = `/api/chat/sessions/${await create()}`
+  const other = await create()
+  const otherPath = `/api/chat/sessions/${other}`
+  for (let i = 0; i < 11; i++) await orx.api(`${otherPath}/shell`, { command: `echo sample-${i}` })
+  const refs = (await orx.api<History>(`${otherPath}/messages`)).messages.map(message => message.id.slice(0, 12))
   const read = async (text: string, cursors: (string | undefined)[]) => {
     const calls = cursors.map((before, id) => JSON.stringify({
       jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'read', arguments: { chatId, before, limit: 2 } },
     }))
+    const otherPage = (id: number, before?: string) => JSON.stringify({
+      jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'read', arguments: { chatId: other, before } },
+    })
+    calls.splice(1, 0, otherPage(cursors.length))
+    calls.splice(3, 0, otherPage(cursors.length + 1, refs[1]))
     const output = `${orx.root}/pages.jsonl`
     agent.script(text, [
       { run: `printf '%s\\n' ${calls.map(call => `'${call}'`).join(' ')} | orx mcp > '${output}'` },
@@ -89,8 +98,11 @@ test('MCP read pages backward only along the active branch', async ({ orx, proje
     await orx.api(`${reader}/message`, { text })
     await expect.poll(() => orx.api(reader)).toMatchObject({ session: { busy: false } })
     const pages = readFileSync(output, 'utf8').trim().split('\n').map(line => JSON.parse(line))
-    expect(pages).toHaveLength(cursors.length)
-    return (id: number) => pages.find(reply => reply.id === id).result.content[0].text
+    expect(pages).toHaveLength(calls.length)
+    const result = (id: number) => pages.find(reply => reply.id === id).result.content[0].text
+    expect(result(cursors.length).match(/^msg_[a-f0-9]{8}/gm)).toEqual(refs.slice(1))
+    expect(result(cursors.length + 1).match(/^msg_[a-f0-9]{8}/gm)).toEqual(refs.slice(0, 1))
+    return result
   }
   const page = await read('Read the selected branch.', [undefined, cursor, original[0]!.id, original[3]!.id, undefined])
   expect(page(0)).toMatch(/Second attempt\.[\s\S]*Verified result\./)

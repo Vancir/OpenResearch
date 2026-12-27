@@ -8,6 +8,7 @@ use system::error::Result;
 use super::links::{load_branch_messages, walk_branch_until, BRANCH_PAGE};
 
 const MAX_VISITED: usize = 8192;
+const MAX_CONTINUATIONS: usize = 8;
 
 struct Continuation {
     version: ReadVersion,
@@ -17,7 +18,19 @@ struct Continuation {
     seen: HashSet<String>,
 }
 
-static LAST: Mutex<Option<Continuation>> = Mutex::new(None);
+static CONTINUATIONS: Mutex<Vec<Continuation>> = Mutex::new(Vec::new());
+
+impl Continuation {
+    fn remember(self) {
+        let mut recent = CONTINUATIONS.lock().unwrap_or_else(PoisonError::into_inner);
+        recent.retain(|entry| entry.session != self.session);
+        recent.push(self);
+        let mut visited: usize = recent.iter().map(|entry| entry.seen.len()).sum();
+        while recent.len() > MAX_CONTINUATIONS || visited > MAX_VISITED {
+            visited -= recent.remove(0).seen.len();
+        }
+    }
+}
 
 pub fn transcript_page(
     store: &Store,
@@ -28,15 +41,16 @@ pub fn transcript_page(
 ) -> Result<(Vec<super::StoredChatMessage>, bool)> {
     use super::schema::chat_messages as m;
     let version = store.read_version()?;
-    let resume = LAST
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .take_if(|last| {
-            last.version == version
-                && last.session == session
-                && Some(last.leaf.as_str()) == leaf
-                && Some(last.cursor.as_str()) == before
-        });
+    let resume = before.and_then(|cursor| {
+        let mut recent = CONTINUATIONS.lock().unwrap_or_else(PoisonError::into_inner);
+        let index = recent.iter().position(|entry| {
+            entry.version == version
+                && entry.session == session
+                && Some(entry.leaf.as_str()) == leaf
+                && entry.cursor == cursor
+        })?;
+        Some(recent.remove(index))
+    });
     let start = if resume.is_some() { before } else { leaf };
     let page_size = match (&resume, before) {
         (Some(_), _) => limit.saturating_add(2).min(BRANCH_PAGE),
@@ -104,14 +118,14 @@ pub fn transcript_page(
     if found && older && seen.len() <= MAX_VISITED {
         if let (Some(leaf), Some(first)) = (leaf, messages.first()) {
             seen.remove(&first.id);
-            let last = Continuation {
+            Continuation {
                 version,
                 session: session.to_owned(),
                 leaf: leaf.to_owned(),
                 cursor: first.id.clone(),
                 seen,
-            };
-            *LAST.lock().unwrap_or_else(PoisonError::into_inner) = Some(last);
+            }
+            .remember();
         }
     }
     Ok((messages, older))
