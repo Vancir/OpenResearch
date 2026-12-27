@@ -1,0 +1,2913 @@
+diff --git a/crates/chats/src/commands/mod.rs b/crates/chats/src/commands/mod.rs
+index 73d62250..ccbc75ce 100644
+--- a/crates/chats/src/commands/mod.rs
++++ b/crates/chats/src/commands/mod.rs
+@@ -348,2 +348,13 @@ pub fn sidebar_session_json(
+-    let mut view = crate::session_json_with(Some(store), session, busy);
+-    crate::project_model(&mut view, session, catalog);
++    let view = crate::session_json_with(Some(store), session, busy);
++    let last_turn = turns::db::latest_turn_summaries(store, &[&session.id])?.remove(&session.id);
++    sidebar_view(store, view, last_turn, background, catalog)
++}
++
++fn sidebar_view(
++    store: &Store,
++    mut view: crate::ChatSessionView,
++    last_turn: Option<turns::db::TurnSummary>,
++    background: Option<&Value>,
++    catalog: &Value,
++) -> Result<SidebarSession> {
++    crate::project_model(&mut view, catalog);
+@@ -350,0 +362 @@ pub fn sidebar_session_json(
++        awaiting_input: ChatsDb(store).chat_session_awaiting_input(&view.id, view.busy)?,
+@@ -353,2 +365 @@ pub fn sidebar_session_json(
+-        awaiting_input: ChatsDb(store).chat_session_awaiting_input(&session.id, busy)?,
+-        last_turn: turns::Turns::latest_turn(store, &session.id)?.map(|turn| LastTurn {
++        last_turn: last_turn.map(|turn| LastTurn {
+@@ -598,0 +610,3 @@ impl Command for ListChatSessions {
++            let busy = state.chat.turns.busy().await;
++            let background = state.chat.waiting_on().await?;
++            let snapshot = store.begin_read()?;
+@@ -609,2 +622,0 @@ impl Command for ListChatSessions {
+-            let busy = state.chat.turns.busy().await;
+-            let background = state.chat.waiting_on().await?;
+@@ -623 +635,4 @@ impl Command for ListChatSessions {
+-            let sessions: Vec<SidebarSession> = sessions
++            let ids = sessions.iter().map(|s| s.id.as_str()).collect::<Vec<_>>();
++            let mut details = ChatsDb(&store).sidebar_details(&ids)?;
++            let mut latest = turns::db::latest_turn_summaries(&store, &ids)?;
++            let sessions = sessions
+@@ -626 +641,7 @@ impl Command for ListChatSessions {
+-                    sidebar_session_json(
++                    let id = &session.id;
++                    let fields = details
++                        .remove(id)
++                        .ok_or_else(|| anyhow!("Missing sidebar details for chat {id}"))?;
++                    let view =
++                        crate::session_view(Some(&store), session, busy.contains(id), fields);
++                    sidebar_view(
+@@ -628,3 +649,3 @@ impl Command for ListChatSessions {
+-                        session,
+-                        busy.contains(&session.id),
+-                        background.get(&session.id),
++                        view,
++                        latest.remove(id),
++                        background.get(id),
+@@ -634,0 +656,7 @@ impl Command for ListChatSessions {
++            let totals = sidebar_totals(&store)?;
++            snapshot.commit()?;
++            let total = match q.archived {
++                Some(true) => totals.archived,
++                Some(false) => totals.active,
++                None => totals.active + totals.archived,
++            };
+@@ -638,2 +666,2 @@ impl Command for ListChatSessions {
+-                total: ChatsDb(&store).count_sidebar_chat_sessions(q.archived)?,
+-                totals: sidebar_totals(&store)?,
++                total,
++                totals,
+@@ -2337,0 +2366,7 @@ pub struct SelectBranchReq {
++#[derive(Serialize, schemars::JsonSchema)]
++#[serde(rename_all = "camelCase")]
++pub struct SelectedBranch {
++    ok: bool,
++    active_leaf_id: String,
++}
++
+@@ -2346 +2381 @@ impl Command for SelectChatBranch {
+-    type Output = OkReply;
++    type Output = SelectedBranch;
+@@ -2354 +2389 @@ impl Command for SelectChatBranch {
+-    ) -> std::result::Result<OkReply, ApiError> {
++    ) -> std::result::Result<SelectedBranch, ApiError> {
+@@ -2357 +2392 @@ impl Command for SelectChatBranch {
+-        state
++        let active_leaf_id = state
+@@ -2362 +2397,4 @@ impl Command for SelectChatBranch {
+-        Ok(OK)
++        Ok(SelectedBranch {
++            ok: true,
++            active_leaf_id,
++        })
+diff --git a/crates/chats/src/commands/tools.rs b/crates/chats/src/commands/tools.rs
+index f0b2d651..37df72d5 100644
+--- a/crates/chats/src/commands/tools.rs
++++ b/crates/chats/src/commands/tools.rs
+@@ -1256,8 +1256,3 @@ fn read(caller: &StoredChatSession, args: &ReadArgs) -> Result<String> {
+-    let cited = reference
+-        .or(before)
+-        .map(|cited| {
+-            delegation::cited_message(&store, cited)?
+-                .ok_or_else(|| anyhow!("Message ref `{cited}` is missing or ambiguous."))
+-        })
+-        .transpose()?;
+-    if let Some(message) = &cited {
++    if let Some(cited) = reference {
++        let message = delegation::cited_message(&store, cited)?
++            .ok_or_else(|| anyhow!("Message ref `{cited}` is missing or ambiguous."))?;
+@@ -1267,3 +1262 @@ fn read(caller: &StoredChatSession, args: &ReadArgs) -> Result<String> {
+-        if reference.is_some() {
+-            return delegation::read_message(message);
+-        }
++        return delegation::read_message(&message);
+@@ -1271,6 +1263,0 @@ fn read(caller: &StoredChatSession, args: &ReadArgs) -> Result<String> {
+-    let id = cited
+-        .as_ref()
+-        .map(|message| message.session_id.as_str())
+-        .or(chat_id)
+-        .unwrap_or(&caller.id);
+-    let target = chat(&store, id)?;
+@@ -1278,6 +1265 @@ fn read(caller: &StoredChatSession, args: &ReadArgs) -> Result<String> {
+-    delegation::transcript(
+-        &store,
+-        &target.id,
+-        limit as usize,
+-        cited.as_ref().map(|message| message.id.as_str()),
+-    )
++    delegation::transcript(&store, &caller.id, chat_id, limit as usize, before)
+diff --git a/crates/chats/src/db/research.rs b/crates/chats/src/db/research.rs
+index 30a0f16c..1c35dcb0 100644
+--- a/crates/chats/src/db/research.rs
++++ b/crates/chats/src/db/research.rs
+@@ -51 +51 @@ fn researching() -> Box<dyn BoxableExpression<c::table, Sqlite, SqlType = Bool>>
+-fn research_chats<'a>() -> c::BoxedQuery<'a, Sqlite> {
++pub(super) fn research_chats<'a>() -> c::BoxedQuery<'a, Sqlite> {
+diff --git a/crates/chats/src/db/sessions.rs b/crates/chats/src/db/sessions.rs
+index 9ae2d7ab..c699bb7d 100644
+--- a/crates/chats/src/db/sessions.rs
++++ b/crates/chats/src/db/sessions.rs
+@@ -254,0 +255,61 @@ impl ChatsDb<'_> {
++    pub fn sidebar_details(
++        self,
++        ids: &[&str],
++    ) -> Result<std::collections::HashMap<String, crate::SessionDetails>> {
++        use schema::chat_sessions as c;
++        let researching: std::collections::HashSet<String> = super::research::research_chats()
++            .filter(c::id.eq_any(ids))
++            .select(c::id)
++            .load(&mut *self.conn())?
++            .into_iter()
++            .collect();
++        #[derive(Queryable)]
++        struct Row {
++            id: String,
++            paused: bool,
++            stopped: bool,
++            suggested_project_name: Option<String>,
++            project_move: Option<serde_json::Value>,
++            accounts: Option<serde_json::Value>,
++        }
++        let rows = c::table
++            .filter(c::id.eq_any(ids))
++            .select((
++                c::id,
++                c::paused_at.is_not_null(),
++                c::limit_timer_stopped_at.is_not_null(),
++                c::suggested_project_name,
++                c::project_move,
++                c::delegate_accounts,
++            ))
++            .load::<Row>(&mut *self.conn())?;
++        let mut details = std::collections::HashMap::with_capacity(rows.len());
++        for row in rows {
++            let id = row.id;
++            let delegate_accounts = row
++                .accounts
++                .map(serde_json::from_value)
++                .transpose()
++                .map(Option::unwrap_or_default)
++                .map_err(|error| eprintln!("orx up: sub-agent accounts of {id}: {error}"))
++                .ok();
++            let project_move = row.project_move.and_then(|data| {
++                serde_json::from_value(data)
++                    .map_err(|error| eprintln!("orx up: pending project of {id}: {error}"))
++                    .ok()
++            });
++            let fields = crate::SessionDetails {
++                delegate: None,
++                swarm_id: None,
++                limit_timer_stopped: Some(row.stopped),
++                researching: Some(researching.contains(&id)),
++                delegate_accounts,
++                paused: row.paused,
++                project_move,
++                suggested_project_name: row.suggested_project_name,
++            };
++            details.insert(id, fields);
++        }
++        Ok(details)
++    }
++
+diff --git a/crates/chats/src/delegation.rs b/crates/chats/src/delegation.rs
+index 0be87873..b4b997b3 100644
+--- a/crates/chats/src/delegation.rs
++++ b/crates/chats/src/delegation.rs
+@@ -135,3 +135,8 @@ pub fn message_text(message: &StoredChatMessage) -> String {
+-    let parts = stored_to_wire(message).parts;
+-    let text = |part: &WirePart| part.text.clone().filter(|_| part.kind == "text");
+-    let chosen: Vec<String> = if message.role != "assistant" {
++    text_from_parts(message, &stored_to_wire(message).parts)
++}
++
++pub fn text_from_parts(message: &StoredChatMessage, parts: &[WirePart]) -> String {
++    fn text(part: &WirePart) -> Option<&str> {
++        part.text.as_deref().filter(|_| part.kind == "text")
++    }
++    let chosen: Vec<&str> = if message.role != "assistant" {
+@@ -140 +145 @@ pub fn message_text(message: &StoredChatMessage) -> String {
+-        let finals: Vec<String> = parts
++        let finals: Vec<&str> = parts
+@@ -146 +151 @@ pub fn message_text(message: &StoredChatMessage) -> String {
+-            let mut tail: Vec<String> = parts
++            let mut tail: Vec<&str> = parts
+@@ -167,0 +173 @@ const REF_HEX: usize = 8;
++pub const REF_LEN: usize = "msg_".len() + REF_HEX;
+@@ -170,2 +176 @@ pub fn message_ref(message_id: &str) -> String {
+-    let len = "msg_".len() + REF_HEX;
+-    message_id.get(..len).unwrap_or(message_id).to_string()
++    message_id.get(..REF_LEN).unwrap_or(message_id).to_string()
+@@ -178 +183 @@ pub fn expand_refs(store: &Store, text: &str) -> Result<String> {
+-        let end = start + "msg_".len() + REF_HEX;
++        let end = start + REF_LEN;
+@@ -211,0 +217,8 @@ pub fn cited_message(store: &Store, cited: &str) -> Result<Option<StoredChatMess
++    resolve_ref(store, cited, turns::Turns::message)
++}
++
++fn resolve_ref<T>(
++    store: &Store,
++    cited: &str,
++    lookup: impl Fn(&Store, &str) -> Result<Option<T>>,
++) -> Result<Option<T>> {
+@@ -215 +228 @@ pub fn cited_message(store: &Store, cited: &str) -> Result<Option<StoredChatMess
+-    if let Some(message) = turns::Turns::message(store, cited)? {
++    if let Some(message) = lookup(store, cited)? {
+@@ -222 +235 @@ pub fn cited_message(store: &Store, cited: &str) -> Result<Option<StoredChatMess
+-    turns::Turns::message(store, id)
++    lookup(store, id)
+@@ -268,6 +281,6 @@ pub fn author(message: &StoredChatMessage) -> String {
+-    let source = stored_to_wire(message)
+-        .parts
+-        .into_iter()
+-        .find_map(|part| part.orx);
+-    match source {
+-        Some(source) => orx_author(&source),
++    author_from_parts(message, &stored_to_wire(message).parts)
++}
++
++pub fn author_from_parts(message: &StoredChatMessage, parts: &[WirePart]) -> String {
++    match parts.iter().find_map(|part| part.orx.as_ref()) {
++        Some(source) => orx_author(source),
+@@ -435,0 +449,11 @@ pub fn status(
++fn transcript_cursor(store: &Store, id: &str) -> Result<String> {
++    let short = message_ref(id);
++    if let Some(hex) = short.strip_prefix("msg_") {
++        let ids = turns::db::chat_message_ids_with_prefix(store, hex)?;
++        if ids.as_slice() == [id] {
++            return Ok(short);
++        }
++    }
++    Ok(id.to_owned())
++}
++
+@@ -438 +462,2 @@ pub fn transcript(
+-    session_id: &str,
++    caller: &str,
++    chat_id: Option<&str>,
+@@ -442,14 +467,15 @@ pub fn transcript(
+-    let messages = turns::Turns::messages(store, session_id)?;
+-    let session = store.get_chat_session(session_id)?;
+-    let path = crate::forks::active_path(
+-        &messages,
+-        session
+-            .as_ref()
+-            .and_then(|session| session.active_leaf_id.as_deref()),
+-    );
+-    let end = match before {
+-        Some(id) => path
+-            .iter()
+-            .position(|message| message.id == id)
+-            .ok_or_else(|| anyhow!("The message is not on this chat's active branch."))?,
+-        None => path.len(),
++    let read = store.begin_read()?;
++    let location = before
++        .map(|cited| {
++            resolve_ref(store, cited, turns::db::chat_message_location)?
++                .ok_or_else(|| anyhow!("Message ref `{cited}` is missing or ambiguous."))
++        })
++        .transpose()?;
++    let (session_id, cursor) = match &location {
++        Some((id, session)) => {
++            if chat_id.is_some_and(|chat| chat != session) {
++                return Err(anyhow!("The message belongs to a different chat."));
++            }
++            (session.as_str(), Some(id.as_str()))
++        }
++        None => (chat_id.unwrap_or(caller), None),
+@@ -457,7 +483,16 @@ pub fn transcript(
+-    let selected: Vec<_> = path[..end]
+-        .iter()
+-        .copied()
+-        .filter(|message| matches!(message.role.as_str(), "user" | "assistant"))
+-        .rev()
+-        .take(limit)
+-        .collect();
++    let session = store
++        .get_chat_session(session_id)?
++        .ok_or_else(|| anyhow!("No chat `{session_id}` exists."))?;
++    let (selected, older) = turns::db::transcript_page(
++        store,
++        session_id,
++        session.active_leaf_id.as_deref(),
++        cursor,
++        limit,
++    )?;
++    let before = selected
++        .first()
++        .filter(|_| older)
++        .map(|oldest| transcript_cursor(store, &oldest.id))
++        .transpose()?;
++    read.commit()?;
+@@ -466,2 +501 @@ pub fn transcript(
+-        .rev()
+-        .map(|message| crate::handoff::snapshot([*message], 8 * 1024))
++        .map(|message| crate::handoff::snapshot([message], 8 * 1024))
+@@ -473,7 +507,3 @@ pub fn transcript(
+-        if end > selected.len() {
+-            if let Some(oldest) = selected.last() {
+-                text.push_str(&format!(
+-                    "\n\nOlder messages: `read {{\"before\":\"{}\",\"limit\":{limit}}}`.",
+-                    message_ref(&oldest.id)
+-                ));
+-            }
++        if let Some(before) = before {
++            let args = serde_json::json!({ "before": before, "limit": limit });
++            text.push_str(&format!("\n\nOlder messages: `read {args}`."));
+diff --git a/crates/chats/src/events.rs b/crates/chats/src/events.rs
+index 8b1e5f23..6a2b12a2 100644
+--- a/crates/chats/src/events.rs
++++ b/crates/chats/src/events.rs
+@@ -357 +357 @@ impl SessionHost for ChatEvents {
+-        Ok(crate::handoff::position_for(&store, &session)?.switched)
++        crate::handoff::switched(&store, &session)
+diff --git a/crates/chats/src/forks.rs b/crates/chats/src/forks.rs
+index 3f9d11d4..d359dc81 100644
+--- a/crates/chats/src/forks.rs
++++ b/crates/chats/src/forks.rs
+@@ -192 +192 @@ impl Chats {
+-    ) -> Result<()> {
++    ) -> Result<String> {
+@@ -194 +194 @@ impl Chats {
+-        let _guard = self
++        let guard = self
+@@ -208,10 +208 @@ impl Chats {
+-                .filter(|message| {
+-                    message.role == "assistant"
+-                        && message.native_harness.as_ref() == Some(&session.harness)
+-                })
+-                .find_map(|message| {
+-                    Some((
+-                        message.result_native_session_id.clone()?,
+-                        message.result_native_message_id.clone()?,
+-                    ))
+-                })
++                .find_map(|message| native_fork_point(message, &session.harness))
+@@ -249,0 +241 @@ impl Chats {
++        guard.release().await;
+@@ -251 +243 @@ impl Chats {
+-        Ok(())
++        Ok(tip.id.clone())
+@@ -273,2 +265 @@ impl Chats {
+-        let messages = turns::Turns::messages(&store, &parent.id)?;
+-        let mut session = side_chat_session(&parent, &messages);
++        let mut session = side_chat_session(&store, &parent)?;
+@@ -314,0 +306,13 @@ pub fn forks_at_message(harness: &agents::Harness) -> bool {
++pub fn native_fork_point(
++    message: &turns::db::BranchMessage,
++    harness: &agents::Harness,
++) -> Option<(String, String)> {
++    if message.role != "assistant" || message.native_harness.as_ref() != Some(harness) {
++        return None;
++    }
++    Some((
++        message.result_native_session_id.clone()?,
++        message.result_native_message_id.clone()?,
++    ))
++}
++
+@@ -360 +364,2 @@ pub fn active_path<'a>(
+-    let Some(mut current) = leaf.and_then(|id| messages.iter().find(|m| m.id == id)) else {
++    let mut earlier = messages.iter().rev();
++    let Some(mut current) = leaf.and_then(|id| earlier.find(|m| m.id == id)) else {
+@@ -363,0 +369 @@ pub fn active_path<'a>(
++    let mut index = None;
+@@ -365 +371,12 @@ pub fn active_path<'a>(
+-        let Some(found) = messages.iter().find(|m| m.id == parent) else {
++        let found = earlier.find(|m| m.id == parent).or_else(|| {
++            let by_id = index.get_or_insert_with(|| {
++                let mut rows: std::collections::HashMap<_, _> =
++                    messages.iter().map(|m| (m.id.as_str(), m)).collect();
++                for row in &path {
++                    rows.remove(row.id.as_str());
++                }
++                rows
++            });
++            by_id.remove(parent)
++        });
++        let Some(found) = found else {
+@@ -379,0 +397,4 @@ pub fn side_chat_context<'a>(
++    side_chat_prompt(parent, snapshot)
++}
++
++fn side_chat_prompt(parent: &str, snapshot: String) -> Option<String> {
+@@ -423,8 +444,2 @@ pub fn effective_bootstrap_context(
+-    let messages = turns::Turns::messages(store, parent)?;
+-    if !messages.iter().any(|message| &message.id == leaf) {
+-        return Err(anyhow!("side chat parent context is unavailable"));
+-    }
+-    Ok(side_chat_context(
+-        parent,
+-        active_path(&messages, Some(leaf)),
+-    ))
++    let snapshot = handoff::branch_snapshot(store, parent, leaf)?;
++    Ok(side_chat_prompt(parent, snapshot))
+@@ -433,12 +448,9 @@ pub fn effective_bootstrap_context(
+-pub fn side_chat_session(
+-    parent: &StoredChatSession,
+-    messages: &[StoredChatMessage],
+-) -> StoredChatSession {
+-    let leaf = parent
+-        .active_leaf_id
+-        .as_ref()
+-        .filter(|id| messages.iter().any(|m| &m.id == *id));
+-    let bootstrap_context = if leaf.is_none() && !messages.is_empty() {
+-        side_chat_context(&parent.id, messages.iter())
+-    } else {
+-        None
++fn side_chat_session(store: &Store, parent: &StoredChatSession) -> Result<StoredChatSession> {
++    let (leaf, bootstrap_context) = match &parent.active_leaf_id {
++        Some(id) if turns::db::chat_message_in_session(store, &parent.id, id)? => {
++            (Some(id.clone()), None)
++        }
++        _ => {
++            let messages = turns::Turns::messages(store, &parent.id)?;
++            (None, side_chat_context(&parent.id, &messages))
++        }
+@@ -447 +459 @@ pub fn side_chat_session(
+-    StoredChatSession {
++    Ok(StoredChatSession {
+@@ -472 +484 @@ pub fn side_chat_session(
+-        side_parent_leaf_id: leaf.cloned(),
++        side_parent_leaf_id: leaf,
+@@ -475 +487 @@ pub fn side_chat_session(
+-    }
++    })
+diff --git a/crates/chats/src/handoff.rs b/crates/chats/src/handoff.rs
+index bae9b38d..00543d2d 100644
+--- a/crates/chats/src/handoff.rs
++++ b/crates/chats/src/handoff.rs
+@@ -2 +1,0 @@ use crate::db::ChatStore;
+-use std::collections::HashSet;
+@@ -8 +6,0 @@ use crate::delegation;
+-use crate::forks::active_path;
+@@ -69,0 +68,48 @@ fn write_inputs(text: &mut String, parts: &[WirePart]) {
++fn minimum_request_bytes(id: &str) -> usize {
++    id.len().min(delegation::REF_LEN) + " :\n\n\n".len()
++}
++
++pub fn branch_snapshot(store: &Store, parent: &str, leaf: &str) -> Result<String> {
++    let bytes = budget(None);
++    let read = store.begin_read()?;
++    let mut minimum = 0;
++    let mut index_bytes = 0;
++    let path = turns::db::branch_metadata_until(store, parent, leaf, |row| {
++        if row.role != "user" {
++            return false;
++        }
++        minimum += minimum_request_bytes(&row.id);
++        index_bytes += row.id.len().min(delegation::REF_LEN) + 1;
++        index_bytes - 1 > bytes
++    })?;
++    if path.is_empty() {
++        return Err(system::error::anyhow!(
++            "side chat parent context is unavailable"
++        ));
++    }
++    if minimum > bytes {
++        read.commit()?;
++        let users = path
++            .iter()
++            .filter(|row| row.role == "user")
++            .map(|row| row.id.as_str());
++        return Ok(request_index(users, leaf, bytes));
++    }
++    let messages = turns::db::load_branch_messages(store, parent, &path)?;
++    read.commit()?;
++    Ok(snapshot(&messages, bytes))
++}
++
++fn request_index<'a>(users: impl Iterator<Item = &'a str>, leaf: &str, bytes: usize) -> String {
++    let index = users
++        .map(delegation::message_ref)
++        .collect::<Vec<_>>()
++        .join(" ");
++    let label = "User request refs (read each for the original words):\n";
++    if label.len() + index.len() <= bytes {
++        return format!("{label}{index}");
++    }
++    let cursor = delegation::message_ref(leaf);
++    shorten(&format!("Read the full conversation with the orx MCP tool `read {{\"before\":\"{cursor}\",\"limit\":50}}`, then keep paging backward. The user request index exceeds this handoff's budget."), bytes)
++}
++
+@@ -82 +128 @@ pub fn snapshot<'a>(
+-                let mut text = delegation::message_text(message);
++                let mut text = delegation::text_from_parts(message, &wire.parts);
+@@ -86 +132,4 @@ pub fn snapshot<'a>(
+-                    format!("{reference} {}:\n", delegation::author(message)),
++                    format!(
++                        "{reference} {}:\n",
++                        delegation::author_from_parts(message, &wire.parts)
++                    ),
+@@ -109,4 +158 @@ pub fn snapshot<'a>(
+-    let latest = messages.iter().enumerate().rev().find(|(_, message)| {
+-        message.role == "assistant" && !delegation::message_text(message).is_empty()
+-    });
+-    let mut entries: Vec<_> = users
++    let overhead = users
+@@ -114,10 +160,5 @@ pub fn snapshot<'a>(
+-        .map(|(index, label, text)| (*index, format!("{label}{text}\n\n")))
+-        .collect();
+-    let mut used = entries.iter().map(|(_, text)| text.len()).sum::<usize>();
+-    if used > bytes {
+-        let overhead = users
+-            .iter()
+-            .map(|(_, label, _)| label.len() + 2)
+-            .sum::<usize>();
+-        if overhead > bytes {
+-            let index = messages
++        .map(|(_, label, _)| label.len() + 2)
++        .sum::<usize>();
++    if overhead > bytes {
++        return request_index(
++            messages
+@@ -126,21 +167,4 @@ pub fn snapshot<'a>(
+-                .map(|message| delegation::message_ref(&message.id))
+-                .collect::<Vec<_>>()
+-                .join(" ");
+-            let label = "User request refs (read each for the original words):\n";
+-            if label.len() + index.len() <= bytes {
+-                return format!("{label}{index}");
+-            }
+-            let cursor = messages
+-                .last()
+-                .map(|message| delegation::message_ref(&message.id))
+-                .unwrap_or_default();
+-            return shorten(&format!("Read the full conversation with the orx MCP tool `read {{\"before\":\"{cursor}\",\"limit\":50}}`, then keep paging backward. The user request index exceeds this handoff's budget."), bytes);
+-        }
+-        let allowance = bytes.saturating_sub(overhead) / users.len().max(1);
+-        entries = users
+-            .iter()
+-            .map(|(index, label, text)| {
+-                (*index, format!("{label}{}\n\n", shorten(text, allowance)))
+-            })
+-            .collect();
+-        used = entries.iter().map(|(_, text)| text.len()).sum();
++                .map(|message| message.id.as_str()),
++            messages.last().map_or("", |message| message.id.as_str()),
++            bytes,
++        );
+@@ -148 +172,29 @@ pub fn snapshot<'a>(
+-    if let Some((index, message)) = latest {
++    let remaining = bytes - overhead;
++    let truncate = users.iter().map(|(_, _, text)| text.len()).sum::<usize>() > remaining;
++    let allowance = remaining / users.len().max(1);
++    let mut entries: Vec<_> = users
++        .into_iter()
++        .map(|(index, label, text)| {
++            let text = if truncate && text.len() > allowance {
++                shorten(&text, allowance)
++            } else {
++                text
++            };
++            (index, format!("{label}{text}\n\n"))
++        })
++        .collect();
++    let mut used = entries.iter().map(|(_, text)| text.len()).sum::<usize>();
++    let latest = messages
++        .iter()
++        .enumerate()
++        .rev()
++        .find_map(|(index, message)| {
++            if message.role != "assistant" {
++                return None;
++            }
++            let parts = stored_to_wire(message).parts;
++            let text = delegation::text_from_parts(message, &parts);
++            (!text.is_empty()).then_some((index, message, parts, text))
++        });
++    let latest_id = latest.as_ref().map(|(_, message, _, _)| &message.id);
++    if let Some((index, message, parts, text)) = latest {
+@@ -152,2 +204,2 @@ pub fn snapshot<'a>(
+-            delegation::author(message),
+-            tool_counts(&stored_to_wire(message).parts)
++            delegation::author_from_parts(message, &parts),
++            tool_counts(&parts)
+@@ -157 +209 @@ pub fn snapshot<'a>(
+-            let answer = shorten(&delegation::message_text(message), remaining);
++            let answer = shorten(&text, remaining);
+@@ -169 +221 @@ pub fn snapshot<'a>(
+-        if latest.is_some_and(|(_, latest)| latest.id == message.id) {
++        if latest_id == Some(&message.id) {
+@@ -177 +229 @@ pub fn snapshot<'a>(
+-        let mut text = delegation::message_text(message);
++        let mut text = delegation::text_from_parts(message, &parts);
+@@ -206 +258 @@ pub fn snapshot<'a>(
+-                delegation::author(message)
++                delegation::author_from_parts(message, &parts)
+@@ -229,4 +281,4 @@ pub fn snapshot<'a>(
+-pub struct Position {
+-    pub since: Option<String>,
+-    pub context_window: Option<u64>,
+-    pub switched: bool,
++struct Position {
++    since: Option<String>,
++    context_window: Option<u64>,
++    switched: bool,
+@@ -235,40 +287,7 @@ pub struct Position {
+-pub fn position(
+-    session: &StoredChatSession,
+-    path: &[&StoredChatMessage],
+-    unconfirmed: &HashSet<String>,
+-) -> Position {
+-    let seen = path.iter().rposition(|message| {
+-        message.role == "assistant"
+-            && message.native_harness.as_ref().unwrap_or(&session.harness) == &session.harness
+-            && session.native_session_id.is_some()
+-            && message.result_native_session_id == session.native_session_id
+-            && (session.native_fork_at.is_none()
+-                || message.result_native_message_id == session.native_fork_at)
+-            && !unconfirmed.contains(&message.id)
+-    });
+-    let tail = &path[seen.map_or(0, |index| index + 1)..];
+-    let switched = tail.iter().any(|message| {
+-        message
+-            .native_harness
+-            .as_ref()
+-            .is_some_and(|harness| *harness != session.harness)
+-            || stored_to_wire(message)
+-                .parts
+-                .iter()
+-                .any(|part| part.tool.as_deref() == Some(SWITCH_TOOL))
+-    });
+-    let context_window = tail.iter().rev().find_map(|message| {
+-        stored_to_wire(message)
+-            .parts
+-            .into_iter()
+-            .find(|part| part.tool.as_deref() == Some(SWITCH_TOOL))
+-            .and_then(|part| part.state)
+-            .and_then(|state| state.input)
+-            .filter(|input| input["harness"].as_str() == Some(session.harness.to_string().as_str()))
+-            .and_then(|input| input["contextWindow"].as_u64())
+-    });
+-    Position {
+-        since: seen.map(|index| path[index].id.clone()),
+-        context_window,
+-        switched,
+-    }
++enum Scan {
++    Switch,
++    Position,
++}
++
++pub fn switched(store: &Store, session: &StoredChatSession) -> Result<bool> {
++    Ok(position_for(store, session, Scan::Switch)?.switched)
+@@ -277 +296 @@ pub fn position(
+-pub fn position_for(store: &Store, session: &StoredChatSession) -> Result<Position> {
++fn position_for(store: &Store, session: &StoredChatSession, scan: Scan) -> Result<Position> {
+@@ -281,2 +300,64 @@ pub fn position_for(store: &Store, session: &StoredChatSession) -> Result<Positi
+-    let messages = turns::Turns::messages(store, &session.id)?;
+-    let path = active_path(&messages, Some(leaf));
++    let snapshot = store.begin_read()?;
++    let mut unconfirmed = None;
++    let mut position = Position::default();
++    turns::db::visit_branch_until(
++        store,
++        &session.id,
++        leaf,
++        Some(SWITCH_TOOL),
++        |message, possible| {
++            let foreign = message
++                .native_harness
++                .as_ref()
++                .is_some_and(|harness| *harness != session.harness);
++            if message.role == "assistant"
++                && !foreign
++                && session.native_session_id.is_some()
++                && message.result_native_session_id == session.native_session_id
++                && (session.native_fork_at.is_none()
++                    || message.result_native_message_id == session.native_fork_at)
++            {
++                let replies = match &unconfirmed {
++                    Some(replies) => replies,
++                    None => {
++                        unconfirmed.insert(turns::db::unconfirmed_chat_replies(store, &session.id)?)
++                    }
++                };
++                if !replies.contains(&message.id) {
++                    position.since = Some(message.id.clone());
++                    return Ok(true);
++                }
++            }
++            position.switched |= foreign;
++            if matches!(scan, Scan::Switch) && foreign {
++                return Ok(true);
++            }
++            if !possible || position.context_window.is_some() {
++                return Ok(false);
++            }
++            let message = turns::Turns::message(store, &message.id)?
++                .ok_or_else(|| system::error::anyhow!("chat branch message unavailable"))?;
++            let Some(part) = stored_to_wire(&message)
++                .parts
++                .into_iter()
++                .find(|part| part.tool.as_deref() == Some(SWITCH_TOOL))
++            else {
++                return Ok(false);
++            };
++            position.switched = true;
++            if matches!(scan, Scan::Switch) {
++                return Ok(true);
++            }
++            position.context_window = part
++                .state
++                .and_then(|state| state.input)
++                .filter(|input| {
++                    input["harness"].as_str() == Some(session.harness.to_string().as_str())
++                })
++                .and_then(|input| input["contextWindow"].as_u64());
++            Ok(false)
++        },
++    )?;
++    snapshot.commit()?;
++    Ok(position)
++}
+@@ -284,5 +365,4 @@ pub fn position_for(store: &Store, session: &StoredChatSession) -> Result<Positi
+-    Ok(position(
+-        session,
+-        &path,
+-        &turns::db::unconfirmed_chat_replies(store, &session.id)?,
+-    ))
++struct ContextHistory {
++    path: Vec<StoredChatMessage>,
++    index: Option<Vec<store_sql::ChatAncestor>>,
++    pending: Option<delegation::PendingPrompt>,
+@@ -291 +371,87 @@ pub fn position_for(store: &Store, session: &StoredChatSession) -> Result<Positi
+-pub fn context(
++fn context_history(
++    store: &Store,
++    session: &StoredChatSession,
++    prompt: Option<&str>,
++    since: Option<&str>,
++    has_prior: bool,
++    bytes: usize,
++) -> Result<ContextHistory> {
++    let read = store.begin_read()?;
++    let pending = delegation::pending_prompt(store, &session.id)?;
++    let mut index = None;
++    let path = if let Some(leaf) = session.active_leaf_id.as_deref() {
++        let mut rows = turns::db::branch_metadata_until(store, &session.id, leaf, |row| {
++            pending.is_none() && Some(row.id.as_str()) == since
++        })?;
++        if rows.is_empty() {
++            turns::Turns::messages(store, &session.id)?
++        } else {
++            if pending.is_none() && !has_prior {
++                let confirmed = usize::from(Some(rows[0].id.as_str()) == since);
++                let tail = &rows[confirmed..];
++                let minimum = tail
++                    .iter()
++                    .filter(|m| m.role == "user" && Some(m.id.as_str()) != prompt)
++                    .map(|m| minimum_request_bytes(&m.id))
++                    .sum::<usize>();
++                if minimum > bytes {
++                    let mut refs = rows.split_off(confirmed);
++                    refs.retain(|m| m.role != "user" || Some(m.id.as_str()) != prompt);
++                    index = Some(refs);
++                }
++            }
++            turns::db::load_branch_messages(store, &session.id, &rows)?
++        }
++    } else {
++        Vec::new()
++    };
++    read.commit()?;
++    Ok(ContextHistory {
++        path,
++        index,
++        pending,
++    })
++}
++
++type Workspace = Option<(std::path::PathBuf, String)>;
++
++pub async fn collect_workspace(root: std::path::PathBuf, created_at: i64) -> Result<Workspace> {
++    let workspace = tokio::task::spawn_blocking(move || {
++        let text = worktree_state(&root, created_at);
++        (root, text)
++    })
++    .await?;
++    Ok(Some(workspace))
++}
++
++fn worktree_state(root: &std::path::Path, created_at: i64) -> String {
++    let mut state = String::new();
++    let cwd = projects::git::Repo::open(root);
++    let _ = writeln!(state, "Worktree: {}", cwd.path().display());
++    let branch = cwd.current_branch();
++    let _ = writeln!(state, "Branch: {}", branch.as_deref().unwrap_or("detached"));
++    if let Ok(files) = cwd.changed_files("HEAD") {
++        let _ = writeln!(
++            state,
++            "Uncommitted files: {}",
++            files
++                .iter()
++                .take(15)
++                .map(|file| file.path.as_str())
++                .collect::<Vec<_>>()
++                .join(", ")
++        );
++    }
++    if let Ok(commits) = cwd.commits(None, "HEAD", 15) {
++        for commit in commits
++            .iter()
++            .filter(|commit| commit.committed_at * 1000 >= created_at)
++        {
++            let _ = writeln!(state, "Commit: {} {}", commit.sha, commit.subject);
++        }
++    }
++    state
++}
++
++fn context(
++    workspace: &mut Workspace,
+@@ -299,7 +464,0 @@ pub fn context(
+-    let messages = turns::Turns::messages(store, &session.id)?;
+-    let path = session
+-        .active_leaf_id
+-        .as_deref()
+-        .map(|leaf| active_path(&messages, Some(leaf)))
+-        .unwrap_or_default();
+-    let seen = since.and_then(|id| path.iter().position(|message| message.id == id));
+@@ -310,0 +470,13 @@ pub fn context(
++    let ContextHistory {
++        path,
++        index,
++        pending,
++    } = context_history(
++        store,
++        session,
++        prompt,
++        since,
++        prior.is_some(),
++        budget(context_window),
++    )?;
++    let seen = since.and_then(|id| path.iter().position(|message| message.id == id));
+@@ -313 +485 @@ pub fn context(
+-            .rposition(|message| turns::transcript::is_reseeded_compaction(message))
++            .rposition(turns::transcript::is_reseeded_compaction)
+@@ -320 +491,0 @@ pub fn context(
+-        .copied()
+@@ -323 +494 @@ pub fn context(
+-    if selected.is_empty() && prior.is_none() {
++    if selected.is_empty() && prior.is_none() && index.is_none() {
+@@ -336,15 +507,6 @@ pub fn context(
+-            let cwd = projects::git::Repo::open(checkout.root);
+-            let _ = writeln!(state, "Worktree: {}", cwd.path().display());
+-            let branch = cwd.current_branch();
+-            let _ = writeln!(state, "Branch: {}", branch.as_deref().unwrap_or("detached"));
+-            if let Ok(files) = cwd.changed_files("HEAD") {
+-                let _ = writeln!(
+-                    state,
+-                    "Uncommitted files: {}",
+-                    files
+-                        .iter()
+-                        .take(15)
+-                        .map(|file| file.path.as_str())
+-                        .collect::<Vec<_>>()
+-                        .join(", ")
+-                );
++            if workspace
++                .as_ref()
++                .is_none_or(|(root, _)| root != &checkout.root)
++            {
++                let text = worktree_state(&checkout.root, session.created_at);
++                *workspace = Some((checkout.root, text));
+@@ -352,7 +514,2 @@ pub fn context(
+-            if let Ok(commits) = cwd.commits(None, "HEAD", 15) {
+-                for commit in commits
+-                    .iter()
+-                    .filter(|commit| commit.committed_at * 1000 >= session.created_at)
+-                {
+-                    let _ = writeln!(state, "Commit: {} {}", commit.sha, commit.subject);
+-                }
++            if let Some((_, text)) = workspace {
++                state.push_str(text);
+@@ -375 +532 @@ pub fn context(
+-    if let Some(prompt) = delegation::pending_prompt(store, &session.id)? {
++    if let Some(prompt) = pending {
+@@ -412 +569 @@ pub fn context(
+-            let message = path[index];
++            let message = &path[index];
+@@ -427,4 +584,11 @@ pub fn context(
+-    let transcript = snapshot(
+-        selected,
+-        budget(context_window).saturating_sub(header.len() + footer.len()),
+-    );
++    let bytes = budget(context_window).saturating_sub(header.len() + footer.len());
++    let transcript = match index {
++        Some(refs) => request_index(
++            refs.iter()
++                .filter(|m| m.role == "user")
++                .map(|m| m.id.as_str()),
++            refs.last().map_or("", |m| m.id.as_str()),
++            bytes,
++        ),
++        None => snapshot(selected, bytes),
++    };
+@@ -437 +601,2 @@ pub fn context(
+-pub fn turn_text(
++fn turn_context(
++    workspace: &mut Workspace,
+@@ -443,8 +608 @@ pub fn turn_text(
+-    let mut text = rebase_prepared_attachment_paths(&turn.prepared_input);
+-    if let Some(flags) = &turn.flag_input {
+-        if !text.is_empty() {
+-            text.push_str("\n\n");
+-        }
+-        text.push_str(flags);
+-    }
+-    let position = position_for(store, session)?;
++    let position = position_for(store, session, Scan::Position)?;
+@@ -456 +614,2 @@ pub fn turn_text(
+-        let context = context(
++        return context(
++            workspace,
+@@ -463,3 +622,40 @@ pub fn turn_text(
+-        )?;
+-        if !context.is_empty() {
+-            text = format!("{context}\n\n{text}");
++        );
++    }
++    Ok(String::new())
++}
++
++pub struct PreparedContext {
++    workspace: Workspace,
++    version: store::ReadVersion,
++    text: String,
++}
++
++pub fn prepare_context(
++    owners: store::Owners,
++    store: &Store,
++    session: &StoredChatSession,
++    turn: &StoredChatTurn,
++    mut workspace: Workspace,
++) -> Result<PreparedContext> {
++    let read = store.begin_read()?;
++    let version = store.read_version()?;
++    let text = turn_context(&mut workspace, owners, store, session, turn)?;
++    read.commit()?;
++    Ok(PreparedContext {
++        workspace,
++        version,
++        text,
++    })
++}
++
++impl PreparedContext {
++    pub fn begin_turn<'a>(
++        mut self,
++        owners: store::Owners,
++        store: &'a Store,
++        session: &StoredChatSession,
++        turn: &StoredChatTurn,
++    ) -> Result<(store::Transaction<'a>, String)> {
++        let write = store.begin_immediate()?;
++        if store.read_version()? != self.version {
++            self.text = turn_context(&mut self.workspace, owners, store, session, turn)?;
+@@ -466,0 +663 @@ pub fn turn_text(
++        Ok((write, self.text))
+@@ -467,0 +665,11 @@ pub fn turn_text(
++}
++
++pub fn turn_text(
++    owners: store::Owners,
++    store: &Store,
++    session: &StoredChatSession,
++    turn: &StoredChatTurn,
++) -> Result<String> {
++    let context = turn_context(&mut None, owners, store, session, turn)?;
++    Ok(with_context(context, turn))
++}
+@@ -469 +677,13 @@ pub fn turn_text(
+-    Ok(text)
++pub fn with_context(context: String, turn: &StoredChatTurn) -> String {
++    let mut text = rebase_prepared_attachment_paths(&turn.prepared_input);
++    if let Some(flags) = &turn.flag_input {
++        if !text.is_empty() {
++            text.push_str("\n\n");
++        }
++        text.push_str(flags);
++    }
++    if context.is_empty() {
++        text
++    } else {
++        format!("{context}\n\n{text}")
++    }
+@@ -513,0 +734 @@ pub fn recovery_snapshot(
++        &mut None,
+diff --git a/crates/chats/src/lib.rs b/crates/chats/src/lib.rs
+index b77b3c6c..2037afbd 100644
+--- a/crates/chats/src/lib.rs
++++ b/crates/chats/src/lib.rs
+@@ -85 +84,0 @@ use crate::settings::{resolve_permission_change, resolve_plan_change, stamp_turn
+-use crate::shell::{pending_shell_exchanges, shell_context};
+@@ -234,32 +232,0 @@ pub(crate) fn session_json_with(
+-    let native = store.and_then(|store| native_harness(store, s).ok().flatten());
+-    let pending_handoff = native.is_some()
+-        && store
+-            .and_then(|store| handoff::position_for(store, s).ok())
+-            .is_some_and(|position| position.switched);
+-    let native = native.as_ref();
+-    let native_configuration = native
+-        .filter(|_| !pending_handoff)
+-        .map(|(_, configuration)| configuration);
+-    let native_options = native
+-        .filter(|_| !pending_handoff)
+-        .and_then(|(agent, configuration)| Some(agent.native_config()?.options(configuration)));
+-    let context_usage = s.context_usage_json.clone();
+-    let native_model = native_options
+-        .as_ref()
+-        .and_then(|options| options.model.as_deref());
+-    let native_models = native_options
+-        .as_ref()
+-        .map(|options| {
+-            let mut models = json!(options.models);
+-            agents::models::routes::name_models(&s.harness, &mut models);
+-            models
+-        })
+-        .filter(|models| models.as_array().is_some_and(|models| !models.is_empty()));
+-    let pending_project = store
+-        .and_then(|store| store.chat_project_move(&s.id).ok().flatten())
+-        .map(|waiting| PendingProject {
+-            name: waiting.name,
+-            path: waiting.path,
+-            proposal: waiting.proposal,
+-            requested_at: waiting.requested_at,
+-        });
+@@ -298,0 +266,68 @@ pub(crate) fn session_json_with(
++    let details = SessionDetails {
++        delegate,
++        swarm_id,
++        limit_timer_stopped,
++        researching,
++        delegate_accounts,
++        paused,
++        project_move: store.and_then(|store| store.chat_project_move(&s.id).ok().flatten()),
++        suggested_project_name: store
++            .and_then(|store| ChatsDb(store).suggested_project_name(&s.id).ok().flatten()),
++    };
++    session_view(store, s, busy, details)
++}
++
++struct SessionDetails {
++    delegate: Option<DelegateLink>,
++    swarm_id: Option<String>,
++    limit_timer_stopped: Option<bool>,
++    researching: Option<bool>,
++    delegate_accounts: Option<Vec<String>>,
++    paused: bool,
++    project_move: Option<store::ChatProjectMove>,
++    suggested_project_name: Option<String>,
++}
++
++fn session_view(
++    store: Option<&Store>,
++    s: &StoredChatSession,
++    busy: bool,
++    details: SessionDetails,
++) -> ChatSessionView {
++    let native = store.and_then(|store| {
++        native_harness(store, s)
++            .inspect_err(|error| eprintln!("orx up: native agent of {}: {error:#}", s.id))
++            .ok()
++            .flatten()
++    });
++    let native = native.as_ref();
++    let ready = native.filter(|_| {
++        store.is_some_and(|store| {
++            matches!(
++                handoff::switched(store, s)
++                    .inspect_err(|error| eprintln!("orx up: handoff of {}: {error:#}", s.id)),
++                Ok(false)
++            )
++        })
++    });
++    let native_configuration = ready.map(|(_, configuration)| configuration);
++    let native_options = ready
++        .and_then(|(agent, configuration)| Some(agent.native_config()?.options(configuration)));
++    let context_usage = s.context_usage_json.clone();
++    let native_model = native_options
++        .as_ref()
++        .and_then(|options| options.model.as_deref());
++    let native_models = native_options
++        .as_ref()
++        .map(|options| {
++            let mut models = json!(options.models);
++            agents::models::routes::name_models(&s.harness, &mut models);
++            models
++        })
++        .filter(|models| models.as_array().is_some_and(|models| !models.is_empty()));
++    let pending_project = details.project_move.map(|waiting| PendingProject {
++        name: waiting.name,
++        path: waiting.path,
++        proposal: waiting.proposal,
++        requested_at: waiting.requested_at,
++    });
+@@ -311,2 +346 @@ pub(crate) fn session_json_with(
+-        suggested_project_name: store
+-            .and_then(|store| ChatsDb(store).suggested_project_name(&s.id).ok().flatten()),
++        suggested_project_name: details.suggested_project_name,
+@@ -325 +359 @@ pub(crate) fn session_json_with(
+-        paused,
++        paused: details.paused,
+@@ -329,2 +363,2 @@ pub(crate) fn session_json_with(
+-        delegate,
+-        swarm_id,
++        delegate: details.delegate,
++        swarm_id: details.swarm_id,
+@@ -332,3 +366,3 @@ pub(crate) fn session_json_with(
+-        limit_timer_stopped,
+-        researching,
+-        delegate_accounts,
++        limit_timer_stopped: details.limit_timer_stopped,
++        researching: details.researching,
++        delegate_accounts: details.delegate_accounts,
+@@ -359,5 +393 @@ fn native_harness(
+-pub(crate) fn project_model(
+-    view: &mut ChatSessionView,
+-    session: &StoredChatSession,
+-    catalog: &Value,
+-) {
++fn project_model(view: &mut ChatSessionView, catalog: &Value) {
+@@ -367 +397 @@ pub(crate) fn project_model(
+-    view.model = agents::catalog_default(catalog, &session.harness, session.profile_id.as_deref());
++    view.model = agents::catalog_default(catalog, &view.harness, view.profile.as_deref());
+@@ -2479,4 +2509 @@ impl Chats {
+-        let shell_context = shell_context(&pending_shell_exchanges(
+-            &store,
+-            session.active_leaf_id.as_deref(),
+-        )?);
++        let pending = shell::pending_input(&store, session.active_leaf_id.as_deref())?;
+@@ -2525 +2552 @@ impl Chats {
+-                shell_context.as_deref(),
++                pending.shell.as_deref(),
+@@ -2595,0 +2623,7 @@ impl Chats {
++        let workspace = match worktree {
++            Some(root) if pending.switched => {
++                handoff::collect_workspace(root, session.created_at).await?
++            }
++            _ => None,
++        };
++        let prepared = handoff::prepare_context(owners, &store, &session, &turn, workspace);
+@@ -2606 +2640 @@ impl Chats {
+-            let tx = store.begin_immediate()?;
++            let (tx, context) = prepared?.begin_turn(owners, &store, &session, &turn)?;
+@@ -2624,2 +2658,2 @@ impl Chats {
+-                .prepare(
+-                    &store,
++                .prepare_with_text(
++                    handoff::with_context(context, &turn),
+@@ -2936 +2970 @@ impl Chats {
+-            project_model(&mut value, session, &payload);
++            project_model(&mut value, &payload);
+diff --git a/crates/chats/src/shell.rs b/crates/chats/src/shell.rs
+index 0bb02452..faf54099 100644
+--- a/crates/chats/src/shell.rs
++++ b/crates/chats/src/shell.rs
+@@ -92 +92,6 @@ pub fn shell_exchange(message: &WireMessage) -> Option<ShellExchange> {
+-pub fn pending_shell_exchanges(store: &Store, leaf: Option<&str>) -> Result<Vec<ShellExchange>> {
++pub struct PendingInput {
++    pub shell: Option<String>,
++    pub switched: bool,
++}
++
++pub fn pending_input(store: &Store, leaf: Option<&str>) -> Result<PendingInput> {
+@@ -95,0 +101 @@ pub fn pending_shell_exchanges(store: &Store, leaf: Option<&str>) -> Result<Vec<
++    let mut switched = false;
+@@ -104 +110,7 @@ pub fn pending_shell_exchanges(store: &Store, leaf: Option<&str>) -> Result<Vec<
+-            None => break,
++            None => {
++                switched = message
++                    .parts
++                    .iter()
++                    .any(|part| part.tool.as_deref() == Some(crate::handoff::SWITCH_TOOL));
++                break;
++            }
+@@ -110 +122,4 @@ pub fn pending_shell_exchanges(store: &Store, leaf: Option<&str>) -> Result<Vec<
+-    Ok(exchanges)
++    Ok(PendingInput {
++        shell: shell_context(&exchanges),
++        switched,
++    })
+@@ -113 +128 @@ pub fn pending_shell_exchanges(store: &Store, leaf: Option<&str>) -> Result<Vec<
+-pub fn shell_context(exchanges: &[ShellExchange]) -> Option<String> {
++fn shell_context(exchanges: &[ShellExchange]) -> Option<String> {
+diff --git a/crates/chats/src/switch.rs b/crates/chats/src/switch.rs
+index e55e6acb..99b7a581 100644
+--- a/crates/chats/src/switch.rs
++++ b/crates/chats/src/switch.rs
+@@ -9 +9 @@ use crate::db::StoredQueuedChatMessage;
+-use crate::forks::{active_path, fork_point, forks_at_message};
++use crate::forks::{forks_at_message, native_fork_point};
+@@ -136,3 +136,24 @@ impl Chats {
+-        let messages = turns::Turns::messages(&store, session_id)?;
+-        let (resume, fork_at) = if forks_at_message(&agent.harness) {
+-            fork_point(&messages, &agent.harness, session.active_leaf_id.as_deref()).unzip()
++        let forks = forks_at_message(&agent.harness);
++        let (resume, fork_at) = if !forks && session.harness == agent.harness {
++            (session.native_session_id.clone(), None)
++        } else if let Some(leaf) = session.active_leaf_id.as_deref() {
++            let snapshot = store.begin_read()?;
++            let mut point = (None, None);
++            turns::db::visit_branch_until(&store, session_id, leaf, None, |message, _| {
++                if forks {
++                    let Some((resume, at)) = native_fork_point(message, &agent.harness) else {
++                        return Ok(false);
++                    };
++                    point = (Some(resume), Some(at));
++                } else if message.native_harness.as_ref() == Some(&agent.harness) {
++                    point.0 = message
++                        .result_native_session_id
++                        .clone()
++                        .or_else(|| message.base_native_session_id.clone());
++                } else {
++                    return Ok(false);
++                }
++                Ok(true)
++            })?;
++            snapshot.commit()?;
++            point
+@@ -140,19 +161 @@ impl Chats {
+-            let path = session
+-                .active_leaf_id
+-                .as_deref()
+-                .map(|leaf| active_path(&messages, Some(leaf)))
+-                .unwrap_or_default();
+-            let resume = if session.harness == agent.harness {
+-                session.native_session_id.clone()
+-            } else {
+-                path.iter()
+-                    .rev()
+-                    .find(|message| message.native_harness.as_ref() == Some(&agent.harness))
+-                    .and_then(|message| {
+-                        message
+-                            .result_native_session_id
+-                            .clone()
+-                            .or(message.base_native_session_id.clone())
+-                    })
+-            };
+-            (resume, None)
++            (None, None)
+diff --git a/crates/keep/src/lib.rs b/crates/keep/src/lib.rs
+index 44bdc70a..1ac921f5 100644
+--- a/crates/keep/src/lib.rs
++++ b/crates/keep/src/lib.rs
+@@ -861,0 +862 @@ impl AsyncWrite for KeptStdin {
++        let buf = &buf[..buf.len().min(wire::MAX_FRAME - 1)];
+diff --git a/crates/orx/src/commands/up.rs b/crates/orx/src/commands/up.rs
+index f2eac666..a1d8df8b 100644
+--- a/crates/orx/src/commands/up.rs
++++ b/crates/orx/src/commands/up.rs
+@@ -11 +11 @@ use axum::extract::{DefaultBodyLimit, Path, Query, State};
+-use axum::http::{header, HeaderMap, Method, StatusCode, Uri};
++use axum::http::{header, HeaderMap, Method, StatusCode};
+diff --git a/crates/orx/src/commands/up/server/routes.rs b/crates/orx/src/commands/up/server/routes.rs
+index be3a9945..1c5455cd 100644
+--- a/crates/orx/src/commands/up/server/routes.rs
++++ b/crates/orx/src/commands/up/server/routes.rs
+@@ -395 +395 @@ pub(in crate::commands::up) fn asset_response(
+-        file.data.into_owned(),
++        axum::body::Body::from(file.data),
+@@ -400,2 +400,18 @@ pub(in crate::commands::up) fn asset_response(
+-pub(crate) async fn spa(uri: Uri) -> Response {
+-    let path = uri.path().trim_start_matches('/');
++fn accepts_gzip(headers: &HeaderMap) -> bool {
++    headers
++        .get_all(header::ACCEPT_ENCODING)
++        .iter()
++        .filter_map(|value| value.to_str().ok())
++        .flat_map(|value| value.split(','))
++        .any(|coding| {
++            let (name, weight) = coding.split_once(';').unwrap_or((coding, "q=1"));
++            name.trim().eq_ignore_ascii_case("gzip")
++                && weight.trim().split_once('=').is_some_and(|(key, value)| {
++                    key.eq_ignore_ascii_case("q")
++                        && value.parse::<f32>().is_ok_and(|q| q > 0.0 && q <= 1.0)
++                })
++        })
++}
++
++pub(crate) async fn spa(request: axum::extract::Request) -> Response {
++    let path = request.uri().path().trim_start_matches('/');
+@@ -406,2 +422,23 @@ pub(crate) async fn spa(uri: Uri) -> Response {
+-    if let Some(file) = UiDist::get(candidate) {
+-        return asset_response(candidate, file);
++    let varies = candidate.starts_with("assets/")
++        && (candidate.ends_with(".js") || candidate.ends_with(".css"));
++    let gzip = if varies && accepts_gzip(request.headers()) {
++        UiDist::get(&format!("{candidate}.gz"))
++    } else {
++        None
++    };
++    let encoded = gzip.is_some();
++    if let Some(file) = gzip.or_else(|| UiDist::get(candidate)) {
++        let mut response = asset_response(candidate, file);
++        if varies {
++            response.headers_mut().insert(
++                header::VARY,
++                header::HeaderValue::from_static("Accept-Encoding"),
++            );
++        }
++        if encoded {
++            response.headers_mut().insert(
++                header::CONTENT_ENCODING,
++                header::HeaderValue::from_static("gzip"),
++            );
++        }
++        return response;
+diff --git a/crates/orx/src/commands/up_remote.rs b/crates/orx/src/commands/up_remote.rs
+index ae392d1d..47fc8457 100644
+--- a/crates/orx/src/commands/up_remote.rs
++++ b/crates/orx/src/commands/up_remote.rs
+@@ -6 +6 @@ use axum::extract::{Query, Request, State};
+-use axum::http::{header, HeaderMap, HeaderValue, StatusCode, Uri};
++use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+@@ -76,2 +76,2 @@ impl remote::gateway::Laptop for Orx {
+-    fn spa(&self, uri: Uri) -> BoxFuture<'static, Response> {
+-        Box::pin(crate::commands::up::spa(uri))
++    fn spa(&self, request: Request) -> BoxFuture<'static, Response> {
++        Box::pin(crate::commands::up::spa(request))
+diff --git a/crates/remote/src/gateway.rs b/crates/remote/src/gateway.rs
+index 9e6588c9..b1a87284 100644
+--- a/crates/remote/src/gateway.rs
++++ b/crates/remote/src/gateway.rs
+@@ -64 +64 @@ pub trait Laptop: Send + Sync {
+-    fn spa(&self, uri: axum::http::Uri) -> BoxFuture<'static, Response>;
++    fn spa(&self, request: Request) -> BoxFuture<'static, Response>;
+@@ -2540 +2540 @@ async fn gateway_fallback(State(session): State<Arc<RemoteSession>>, request: Re
+-            return session.laptop.spa(request.uri().clone()).await;
++            return session.laptop.spa(request).await;
+diff --git a/crates/store-sql/src/admin.rs b/crates/store-sql/src/admin.rs
+index 2ed257b8..1b5d7cb6 100644
+--- a/crates/store-sql/src/admin.rs
++++ b/crates/store-sql/src/admin.rs
+@@ -6 +6,8 @@ use diesel::prelude::*;
+-use diesel::sql_types::{Bool, Text};
++use diesel::sql_types::{BigInt, Bool, Text};
++
++pub fn change_counts(conn: &mut SqliteConnection) -> QueryResult<(i64, i64)> {
++    diesel::select(sql::<(BigInt, BigInt)>(
++        "data_version, total_changes() FROM pragma_data_version",
++    ))
++    .get_result(conn)
++}
+diff --git a/crates/store-sql/src/ancestors.rs b/crates/store-sql/src/ancestors.rs
+index 9e5cdb7f..a8943b44 100644
+--- a/crates/store-sql/src/ancestors.rs
++++ b/crates/store-sql/src/ancestors.rs
+@@ -109,0 +110,64 @@ where
++
++#[derive(diesel::QueryableByName)]
++pub struct ChatAncestor {
++    #[diesel(sql_type = Text)]
++    pub id: String,
++    #[diesel(sql_type = diesel::sql_types::Nullable<Text>)]
++    pub parent_id: Option<String>,
++    #[diesel(sql_type = Text)]
++    pub role: String,
++}
++
++pub fn chat_ancestor_page(
++    conn: &mut diesel::SqliteConnection,
++    session: &str,
++    leaf: &str,
++    limit: i64,
++) -> QueryResult<Vec<ChatAncestor>> {
++    diesel::sql_query(
++        "WITH RECURSIVE chain(id, parent_id, role, depth) AS (
++            SELECT id, parent_id, role, 0 FROM chat_messages
++            WHERE id = ? AND session_id = ?
++            UNION ALL
++            SELECT m.id, m.parent_id, m.role, chain.depth + 1
++            FROM chain JOIN chat_messages m ON m.id = chain.parent_id
++            WHERE m.session_id = ? LIMIT ?
++        )
++        SELECT id, parent_id, role FROM chain ORDER BY depth",
++    )
++    .bind::<Text, _>(leaf)
++    .bind::<Text, _>(session)
++    .bind::<Text, _>(session)
++    .bind::<BigInt, _>(limit)
++    .load(conn)
++}
++
++pub fn native_ancestor_page<T: diesel::QueryableByName<Sqlite> + 'static>(
++    conn: &mut diesel::SqliteConnection,
++    session: &str,
++    leaf: &str,
++    tool: Option<&str>,
++    limit: i64,
++) -> QueryResult<Vec<T>> {
++    use diesel::sql_types::Nullable;
++    diesel::sql_query(
++        "WITH RECURSIVE chain(id, parent_id, role, base_native_session_id,
++             result_native_session_id, result_native_message_id, native_harness, possible, depth) AS (
++            SELECT NULL, ?, NULL, NULL, NULL, NULL, NULL, 0, 0
++            UNION ALL
++            SELECT m.id, m.parent_id, m.role, m.base_native_session_id,
++                   m.result_native_session_id, m.result_native_message_id, m.native_harness,
++                   CASE WHEN ? IS NULL THEN 0 ELSE json_array_length(m.parts_json) <> 1
++                        OR json_extract(m.parts_json, '$[0].tool') IS ? END, chain.depth + 1
++            FROM chain JOIN chat_messages m ON m.id = chain.parent_id
++            WHERE m.session_id = ? AND chain.depth < ?
++        )
++        SELECT * FROM chain WHERE depth > 0 ORDER BY depth",
++    )
++    .bind::<Text, _>(leaf)
++    .bind::<Nullable<Text>, _>(tool)
++    .bind::<Nullable<Text>, _>(tool)
++    .bind::<Text, _>(session)
++    .bind::<BigInt, _>(limit)
++    .load(conn)
++}
+diff --git a/crates/store-sql/src/lib.rs b/crates/store-sql/src/lib.rs
+index 617cf400..26566c45 100644
+--- a/crates/store-sql/src/lib.rs
++++ b/crates/store-sql/src/lib.rs
+@@ -11 +11,5 @@ pub use admin::{
+-    applied_migrations, begin_immediate, checkpoint, configure, restore_flush, skip_flush, use_wal,
++    applied_migrations, begin_immediate, change_counts, checkpoint, configure, restore_flush,
++    skip_flush, use_wal,
++};
++pub use ancestors::{
++    ancestors, ancestors_within, chat_ancestor_page, native_ancestor_page, Ancestors, ChatAncestor,
+@@ -13 +16,0 @@ pub use admin::{
+-pub use ancestors::{ancestors, ancestors_within, Ancestors};
+diff --git a/crates/store/src/idle.rs b/crates/store/src/idle.rs
+index 55ae5bb8..7c069876 100644
+--- a/crates/store/src/idle.rs
++++ b/crates/store/src/idle.rs
+@@ -1,0 +2 @@ use std::path::{Path, PathBuf};
++use std::sync::atomic::{AtomicU64, Ordering};
+@@ -10,0 +12 @@ const MAX_IDLE: usize = 8;
++static GENERATION: AtomicU64 = AtomicU64::new(0);
+@@ -13,2 +15,2 @@ static IDLE: Mutex<Vec<Idle>> = Mutex::new(Vec::new());
+-#[derive(Clone, Copy, PartialEq)]
+-pub(super) struct FileId(u64, u64);
++#[derive(Clone, Copy, PartialEq, Eq)]
++pub(super) struct FileId(u64, u64, u64);
+@@ -17,0 +20 @@ impl FileId {
++        let generation = GENERATION.load(Ordering::Relaxed);
+@@ -22 +25 @@ impl FileId {
+-            Some(Self(metadata.dev(), metadata.ino()))
++            Some(Self(metadata.dev(), metadata.ino(), generation))
+@@ -26 +29 @@ impl FileId {
+-            metadata.is_file().then_some(Self(0, 0))
++            metadata.is_file().then_some(Self(0, 0, generation))
+@@ -34,0 +38 @@ struct Idle {
++    id: u64,
+@@ -41 +45 @@ fn idle() -> MutexGuard<'static, Vec<Idle>> {
+-pub(super) fn take(dir: &Path, file: FileId) -> Option<SqliteConnection> {
++pub(super) fn take(dir: &Path, file: FileId) -> Option<(SqliteConnection, u64)> {
+@@ -52 +56 @@ pub(super) fn take(dir: &Path, file: FileId) -> Option<SqliteConnection> {
+-    found.map(|kept| kept.conn)
++    found.map(|kept| (kept.conn, kept.id))
+@@ -55 +59 @@ pub(super) fn take(dir: &Path, file: FileId) -> Option<SqliteConnection> {
+-pub(super) fn keep(dir: PathBuf, file: FileId, mut conn: SqliteConnection) {
++pub(super) fn keep(dir: PathBuf, file: FileId, mut conn: SqliteConnection, id: u64) {
+@@ -65 +69,6 @@ pub(super) fn keep(dir: PathBuf, file: FileId, mut conn: SqliteConnection) {
+-    idle.push(Idle { dir, file, conn });
++    idle.push(Idle {
++        dir,
++        file,
++        conn,
++        id,
++    });
+@@ -71,0 +81 @@ pub fn close_idle() {
++    GENERATION.fetch_add(1, Ordering::Relaxed);
+diff --git a/crates/store/src/lib.rs b/crates/store/src/lib.rs
+index 15b8a375..80a751fc 100644
+--- a/crates/store/src/lib.rs
++++ b/crates/store/src/lib.rs
+@@ -17,2 +17,3 @@ pub use open::{
+-    connect, establish, is_db_locked, is_transient, migrate, read_only_uri, Store, Transaction,
+-    BUSY_TIMEOUT, IMPORTING_STORE_FILE, LEGACY_STORE_FILE, STORE_FILE,
++    connect, establish, is_db_locked, is_transient, migrate, read_only_uri, BranchScope,
++    ReadVersion, Store, Transaction, BUSY_TIMEOUT, IMPORTING_STORE_FILE, LEGACY_STORE_FILE,
++    STORE_FILE,
+diff --git a/crates/store/src/open.rs b/crates/store/src/open.rs
+index 14b9ee75..331638ac 100644
+--- a/crates/store/src/open.rs
++++ b/crates/store/src/open.rs
+@@ -2,0 +3 @@ use std::path::{Path, PathBuf};
++use std::sync::atomic::{AtomicU64, Ordering};
+@@ -26,0 +28,16 @@ static MIGRATED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
++#[derive(PartialEq, Eq)]
++pub struct ReadVersion {
++    connection: u64,
++    changes: (i64, i64),
++}
++
++#[derive(PartialEq, Eq)]
++pub struct BranchScope(BranchSource);
++
++#[derive(PartialEq, Eq)]
++enum BranchSource {
++    #[cfg(unix)]
++    Owned(FileId),
++    Snapshot(ReadVersion),
++}
++
+@@ -27,0 +45 @@ pub struct Store {
++    connection: u64,
+@@ -36 +54,6 @@ impl Drop for Store {
+-            idle::keep(std::mem::take(&mut self.data_dir), file, conn);
++            idle::keep(
++                std::mem::take(&mut self.data_dir),
++                file,
++                conn,
++                self.connection,
++            );
+@@ -218,0 +242,5 @@ impl Store {
++        static NEXT: AtomicU64 = AtomicU64::new(0);
++        Self::with_connection(conn, data_dir, NEXT.fetch_add(1, Ordering::Relaxed))
++    }
++
++    fn with_connection(conn: SqliteConnection, data_dir: PathBuf, connection: u64) -> Self {
+@@ -219,0 +248 @@ impl Store {
++            connection,
+@@ -225,0 +255,15 @@ impl Store {
++    pub fn read_version(&self) -> Result<ReadVersion> {
++        Ok(ReadVersion {
++            connection: self.connection,
++            changes: store_sql::change_counts(&mut self.conn())?,
++        })
++    }
++
++    pub fn branch_scope(&self) -> Result<BranchScope> {
++        #[cfg(unix)]
++        if let Some(file) = self.reusable {
++            return Ok(BranchScope(BranchSource::Owned(file)));
++        }
++        Ok(BranchScope(BranchSource::Snapshot(self.read_version()?)))
++    }
++
+@@ -284,3 +328,3 @@ impl Store {
+-            let conn = match reusable.and_then(|file| idle::take(&dir, file)) {
+-                Some(conn) => conn,
+-                None => connect(&db)?,
++            let mut store = match reusable.and_then(|file| idle::take(&dir, file)) {
++                Some((conn, id)) => Self::with_connection(conn, dir, id),
++                None => Self::wrap(connect(&db)?, dir),
+@@ -288 +331,0 @@ impl Store {
+-            let mut store = Self::wrap(conn, dir);
+diff --git a/crates/system/src/process.rs b/crates/system/src/process.rs
+index e922a25a..e5d3c9f5 100644
+--- a/crates/system/src/process.rs
++++ b/crates/system/src/process.rs
+@@ -29,0 +30 @@ pub fn write_executable(
++    drop(input);
+diff --git a/crates/turns/src/adoption.rs b/crates/turns/src/adoption.rs
+index e924099e..a81295a4 100644
+--- a/crates/turns/src/adoption.rs
++++ b/crates/turns/src/adoption.rs
+@@ -346,5 +346 @@ pub(crate) async fn resume_turns(chat: &Arc<Turns>, startup: bool) -> Result<Vec
+-        if let Some(TurnState::Reserved { turn_id: reserved }) =
+-            chat.slots.lock().await.get_mut(&session_id)
+-        {
+-            *reserved = Some(turn_id.clone());
+-        }
++        guard.bind(&turn_id).await;
+diff --git a/crates/turns/src/answer.rs b/crates/turns/src/answer.rs
+index 20100b7d..e9d5fcee 100644
+--- a/crates/turns/src/answer.rs
++++ b/crates/turns/src/answer.rs
+@@ -6 +6 @@ use tokio::sync::OwnedMutexGuard;
+-use crate::db::StoredChatMessage;
++use crate::db::{assistant_prompt_candidates, StoredChatMessage};
+@@ -33 +33 @@ impl Permissions<'_> {
+-        let messages = Turns::messages(&store, session_id)?;
++        let messages = assistant_prompt_candidates(&store, session_id)?;
+@@ -35,3 +34,0 @@ impl Permissions<'_> {
+-            if stored.role != "assistant" {
+-                continue;
+-            }
+@@ -71,4 +68,4 @@ impl Permissions<'_> {
+-                for stored in Turns::messages(&store, session_id)?.iter().rev() {
+-                    if stored.role != "assistant" {
+-                        continue;
+-                    }
++                for stored in assistant_prompt_candidates(&store, session_id)?
++                    .iter()
++                    .rev()
++                {
+@@ -204,4 +201,4 @@ fn find_prompt(
+-    for msg in Turns::messages(store, session_id)?.into_iter().rev() {
+-        if msg.role != "assistant" {
+-            continue;
+-        }
++    for msg in assistant_prompt_candidates(store, session_id)?
++        .into_iter()
++        .rev()
++    {
+@@ -242,4 +239 @@ pub fn first_unresolved_permission_id(session_id: &str) -> Result<Option<String>
+-    for msg in Turns::messages(&store, session_id)? {
+-        if msg.role != "assistant" {
+-            continue;
+-        }
++    for msg in assistant_prompt_candidates(&store, session_id)? {
+@@ -312 +306 @@ impl Permissions<'_> {
+-        let stale: Vec<_> = Turns::messages(&store, session_id)?
++        let stale: Vec<_> = assistant_prompt_candidates(&store, session_id)?
+@@ -314 +307,0 @@ impl Permissions<'_> {
+-            .filter(|msg| msg.role == "assistant")
+diff --git a/crates/turns/src/compaction.rs b/crates/turns/src/compaction.rs
+index efe5ad97..6a26c147 100644
+--- a/crates/turns/src/compaction.rs
++++ b/crates/turns/src/compaction.rs
+@@ -608,4 +608 @@ impl Turns {
+-        if !matches!(
+-            turns.get(&plan.session_id),
+-            Some(TurnState::Reserved { .. })
+-        ) {
++        if !guard.owns(turns.get(&plan.session_id)) {
+@@ -673,2 +670 @@ impl Turns {
+-                turns.insert(session_id.clone(), TurnState::Reserved { turn_id: None });
+-                Reservation::adopt(&host, &session_id)
++                Reservation::reserve(&host, &session_id, &mut turns)
+diff --git a/crates/turns/src/ctx.rs b/crates/turns/src/ctx.rs
+index 1c48e9fc..72973b00 100644
+--- a/crates/turns/src/ctx.rs
++++ b/crates/turns/src/ctx.rs
+@@ -142,0 +143,11 @@ pub(crate) fn turn_ctx_from_stored(
++    turn_ctx_from_text(host, text, session, project, turn, assistant)
++}
++
++pub(crate) fn turn_ctx_from_text(
++    host: Arc<Turns>,
++    text: String,
++    session: &StoredChatSession,
++    project: LocalProject,
++    turn: &StoredChatTurn,
++    assistant: WireMessage,
++) -> Result<TurnCtx> {
+diff --git a/crates/turns/src/db/history.rs b/crates/turns/src/db/history.rs
+index 4c730750..ec8619b8 100644
+--- a/crates/turns/src/db/history.rs
++++ b/crates/turns/src/db/history.rs
+@@ -82,0 +83 @@ pub fn message_window(
++        let window = &path[start..end];
+@@ -85,2 +86,17 @@ pub fn message_window(
+-        let compact = compact && from.is_none() && before.is_none() && path.len() <= PAGE;
+-        if start > 0 || compact {
++        let selected = if compact
++            && (window.len() < end - start || before.is_some() && path.len() < rows.len())
++        {
++            let versions: std::collections::HashSet<_> =
++                window.iter().map(|&i| (&rows[i].1, &rows[i].2)).collect();
++            let indices: Vec<_> = rows
++                .iter()
++                .enumerate()
++                .filter_map(|(i, (_, parent, role))| {
++                    versions.contains(&(parent, role)).then_some(i)
++                })
++                .collect();
++            (!indices.iter().copied().eq(start..end)).then_some(indices)
++        } else {
++            None
++        };
++        if start > 0 || selected.is_some() {
+@@ -95 +111,4 @@ pub fn message_window(
+-                }) && (compact || rows[..start].iter().any(|row| row.0 == *id))
++                }) && selected.as_ref().map_or_else(
++                    || rows[..start].iter().any(|row| row.0 == *id),
++                    |indices| !indices.iter().any(|&i| rows[i].0 == *id),
++                )
+@@ -100,13 +119,9 @@ pub fn message_window(
+-        if compact {
+-            let active: std::collections::HashSet<_> =
+-                path.iter().map(|&i| rows[i].0.as_str()).collect();
+-            let selected: Vec<_> = rows
+-                .iter()
+-                .filter_map(|(id, parent, role)| {
+-                    let sibling =
+-                        role == "user" && parent.as_deref().is_none_or(|p| active.contains(p));
+-                    (active.contains(id.as_str()) || sibling).then_some(id)
+-                })
+-                .collect();
+-            if selected.len() >= rows.len() || selected.len() > PAGE * 2 {
+-                return full(conn);
++        let messages = if let Some(indices) = &selected {
++            let mut messages = Vec::with_capacity(indices.len());
++            for chunk in indices.chunks(PAGE * 2) {
++                messages.extend(
++                    ordered
++                        .filter(m::id.eq_any(chunk.iter().map(|&i| &rows[i].0)))
++                        .select(super::StoredChatMessage::as_select())
++                        .load::<super::StoredChatMessage>(conn)?,
++                );
+@@ -114,16 +129,8 @@ pub fn message_window(
+-            return Ok(MessageWindow {
+-                messages: ordered
+-                    .filter(m::id.eq_any(selected))
+-                    .select(super::StoredChatMessage::as_select())
+-                    .load(conn)?,
+-                active_leaf_id: leaf,
+-                has_earlier: false,
+-                branch_only: true,
+-                page_before: None,
+-            });
+-        }
+-        let messages = ordered
+-            .offset(start as i64)
+-            .limit((end - start) as i64)
+-            .select(super::StoredChatMessage::as_select())
+-            .load(conn)?;
++            messages
++        } else {
++            ordered
++                .offset(start as i64)
++                .limit((end - start) as i64)
++                .select(super::StoredChatMessage::as_select())
++                .load(conn)?
++        };
+@@ -134 +141 @@ pub fn message_window(
+-            branch_only: false,
++            branch_only: selected.is_some(),
+@@ -215,0 +223,17 @@ pub fn has_chat_messages(store: &Store, session_id: &str) -> Result<bool> {
++pub fn chat_message_in_session(store: &Store, session_id: &str, id: &str) -> Result<bool> {
++    use super::schema::chat_messages as m;
++    Ok(diesel::select(diesel::dsl::exists(
++        m::table.find(id).filter(m::session_id.eq(session_id)),
++    ))
++    .get_result(&mut *store.conn())?)
++}
++
++pub fn chat_message_location(store: &Store, id: &str) -> Result<Option<(String, String)>> {
++    use super::schema::chat_messages as m;
++    Ok(m::table
++        .find(id)
++        .select((m::id, m::session_id))
++        .first(&mut *store.conn())
++        .optional()?)
++}
++
+@@ -278,4 +302,3 @@ pub struct LatestTurn {
+-pub fn latest_turns(
+-    store: &Store,
+-    sessions: &[&str],
+-) -> Result<std::collections::HashMap<String, LatestTurn>> {
++fn latest_by_session<'a>(
++    sessions: &'a [&'a str],
++) -> super::schema::chat_turns::BoxedQuery<'a, diesel::sqlite::Sqlite> {
+@@ -284 +307 @@ pub fn latest_turns(
+-    Ok(t::table
++    t::table
+@@ -299,0 +323,32 @@ pub fn latest_turns(
++        .into_boxed()
++}
++
++#[derive(Queryable)]
++pub struct TurnSummary {
++    pub state: String,
++    pub created_at: i64,
++    pub error_kind: Option<String>,
++    pub error_message: Option<String>,
++}
++
++pub fn latest_turn_summaries(
++    store: &Store,
++    sessions: &[&str],
++) -> Result<std::collections::HashMap<String, TurnSummary>> {
++    use super::schema::chat_turns as t;
++    Ok(latest_by_session(sessions)
++        .select((
++            t::session_id,
++            (t::state, t::created_at, t::error_kind, t::error_message),
++        ))
++        .load::<(String, TurnSummary)>(&mut *store.conn())?
++        .into_iter()
++        .collect())
++}
++
++pub fn latest_turns(
++    store: &Store,
++    sessions: &[&str],
++) -> Result<std::collections::HashMap<String, LatestTurn>> {
++    use super::schema::chat_turns as t;
++    Ok(latest_by_session(sessions)
+diff --git a/crates/turns/src/db/links.rs b/crates/turns/src/db/links.rs
+index 45bf9648..36d59631 100644
+--- a/crates/turns/src/db/links.rs
++++ b/crates/turns/src/db/links.rs
+@@ -182,3 +182 @@ const PROMPT_PART_JSONB: &str = "\x47type\x67prompt";
+-pub(super) fn with_prompts(
+-    session_id: &str,
+-) -> chat_messages::BoxedQuery<'_, diesel::sqlite::Sqlite> {
++fn prompt_candidates(session_id: &str) -> chat_messages::BoxedQuery<'_, diesel::sqlite::Sqlite> {
+@@ -191,4 +188,0 @@ pub(super) fn with_prompts(
+-        .filter(store_sql::contains_text(
+-            chat_messages::parts_json,
+-            PROMPT_PART_JSONB,
+-        ))
+@@ -197,0 +192,24 @@ pub(super) fn with_prompts(
++pub(super) fn with_prompts(
++    session_id: &str,
++) -> chat_messages::BoxedQuery<'_, diesel::sqlite::Sqlite> {
++    prompt_candidates(session_id).filter(store_sql::contains_text(
++        chat_messages::parts_json,
++        PROMPT_PART_JSONB,
++    ))
++}
++
++pub(crate) fn assistant_prompt_candidates(
++    store: &Store,
++    session_id: &str,
++) -> Result<Vec<super::StoredChatMessage>> {
++    let mut candidates = prompt_candidates(session_id)
++        .filter(chat_messages::role.eq("assistant"))
++        .select((
++            super::StoredChatMessage::as_select(),
++            store_sql::rowid(chat_messages::table),
++        ))
++        .load::<(super::StoredChatMessage, i64)>(&mut *store.conn())?;
++    candidates.sort_unstable_by_key(|(message, rowid)| (message.created_at, *rowid));
++    Ok(candidates.into_iter().map(|(message, _)| message).collect())
++}
++
+@@ -227,0 +246,69 @@ pub fn branch_message_ids(store: &Store, leaf: &str, session_id: &str) -> Result
++pub(super) const BRANCH_PAGE: usize = 256;
++
++pub(super) fn walk_branch_until(
++    conn: &mut SqliteConnection,
++    session: &str,
++    leaf: &str,
++    page_size: usize,
++    mut visit: impl FnMut(store_sql::ChatAncestor) -> bool,
++) -> Result<()> {
++    let mut next = Some(leaf.to_owned());
++    while let Some(id) = next {
++        let page = store_sql::chat_ancestor_page(conn, session, &id, page_size as i64)?;
++        next = page.last().and_then(|row| row.parent_id.clone());
++        for row in page {
++            if visit(row) {
++                return Ok(());
++            }
++        }
++    }
++    Ok(())
++}
++
++pub fn branch_metadata_until(
++    store: &Store,
++    session: &str,
++    leaf: &str,
++    mut stop: impl FnMut(&store_sql::ChatAncestor) -> bool,
++) -> Result<Vec<store_sql::ChatAncestor>> {
++    let mut path = Vec::new();
++    let mut seen = HashSet::new();
++    walk_branch_until(&mut store.conn(), session, leaf, BRANCH_PAGE, |row| {
++        if !seen.insert(row.id.clone()) {
++            return true;
++        }
++        let done = stop(&row);
++        path.push(row);
++        done
++    })?;
++    path.reverse();
++    Ok(path)
++}
++
++pub fn load_branch_messages(
++    store: &Store,
++    session: &str,
++    path: &[store_sql::ChatAncestor],
++) -> Result<Vec<super::StoredChatMessage>> {
++    use super::schema::chat_messages as m;
++    let mut conn = store.conn();
++    let mut messages = Vec::with_capacity(path.len());
++    for chunk in path.chunks(BRANCH_PAGE) {
++        let mut rows: HashMap<_, _> = m::table
++            .filter(m::id.eq_any(chunk.iter().map(|row| &row.id)))
++            .select(super::StoredChatMessage::as_select())
++            .load(&mut *conn)?
++            .into_iter()
++            .map(|row| (row.id.clone(), row))
++            .collect();
++        for row in chunk {
++            let message = rows
++                .remove(&row.id)
++                .filter(|message| message.session_id == session)
++                .ok_or_else(|| system::error::anyhow!("chat branch message unavailable"))?;
++            messages.push(message);
++        }
++    }
++    Ok(messages)
++}
++
+diff --git a/crates/turns/src/db/mod.rs b/crates/turns/src/db/mod.rs
+index 26a177dc..9f7117b7 100644
+--- a/crates/turns/src/db/mod.rs
++++ b/crates/turns/src/db/mod.rs
+@@ -8,0 +9 @@ mod telemetry;
++mod transcript;
+@@ -19,0 +21 @@ pub use telemetry::*;
++pub use transcript::transcript_page;
+diff --git a/crates/turns/src/db/transcript.rs b/crates/turns/src/db/transcript.rs
+new file mode 100644
+index 00000000..5dd68fb7
+--- /dev/null
++++ b/crates/turns/src/db/transcript.rs
+@@ -0,0 +1,256 @@
++use std::collections::HashMap;
++use std::sync::{Arc, Mutex, PoisonError};
++
++use diesel::prelude::*;
++use store::{BranchScope, Store};
++use system::error::Result;
++use uuid::Uuid;
++
++use super::links::{load_branch_messages, walk_branch_until, BRANCH_PAGE};
++
++const CACHE_BYTES: usize = 512 * 1024;
++const MAX_CONTINUATIONS: usize = 16;
++const MAX_APPENDED: i64 = 8;
++const MAX_BLOCK: usize = 4096 * 7 / 8;
++
++#[derive(Default)]
++struct PathIndex {
++    messages: [HashMap<Uuid, i32>; 3],
++    other: HashMap<Box<str>, i64>,
++    text_bytes: usize,
++    head: i64,
++}
++
++fn message_uuid(id: &str) -> Option<Uuid> {
++    let suffix = id.strip_prefix("msg_")?;
++    let uuid = Uuid::try_parse(suffix).ok()?;
++    (uuid.hyphenated().encode_lower(&mut Uuid::encode_buffer()) == suffix).then_some(uuid)
++}
++
++impl PathIndex {
++    fn position(&self, id: &str) -> Option<i64> {
++        message_uuid(id)
++            .and_then(|key| self.messages.iter().find_map(|block| block.get(&key)))
++            .map(|rank| i64::from(*rank))
++            .or_else(|| self.other.get(id).copied())
++    }
++
++    fn visit(&mut self, id: &str, position: i64) -> bool {
++        if let Some(key) = message_uuid(id) {
++            let mut target = 0;
++            for (index, block) in self.messages.iter().enumerate() {
++                if let Some(previous) = block.get(&key) {
++                    return i64::from(*previous) == position;
++                }
++                target = index;
++                if block.len() < MAX_BLOCK {
++                    break;
++                }
++            }
++            if let Ok(rank) = i32::try_from(position) {
++                if !self.other.is_empty() && self.other.contains_key(id) {
++                    return false;
++                }
++                self.messages[target].insert(key, rank);
++                return true;
++            }
++        }
++        if let Some(previous) = self.other.get(id) {
++            return *previous == position;
++        }
++        self.text_bytes += id.len();
++        self.other.insert(id.into(), position);
++        true
++    }
++}
++
++struct Continuation {
++    scope: BranchScope,
++    session: String,
++    leaf: String,
++    path: Arc<Mutex<PathIndex>>,
++}
++
++static CONTINUATIONS: Mutex<Vec<Continuation>> = Mutex::new(Vec::new());
++
++impl Continuation {
++    fn resume(
++        store: &Store,
++        scope: &BranchScope,
++        session: &str,
++        leaf: Option<&str>,
++        before: Option<&str>,
++    ) -> Result<Option<(Arc<Mutex<PathIndex>>, i64)>> {
++        let Some(leaf) = leaf else {
++            return Ok(None);
++        };
++        let mut entry = {
++            let mut recent = CONTINUATIONS.lock().unwrap_or_else(PoisonError::into_inner);
++            let Some(index) = recent
++                .iter()
++                .position(|entry| &entry.scope == scope && entry.session == session)
++            else {
++                return Ok(None);
++            };
++            let entry = recent.remove(index);
++            if entry.leaf == leaf {
++                let path = Arc::clone(&entry.path);
++                recent.push(entry);
++                drop(recent);
++                let position = path
++                    .lock()
++                    .unwrap_or_else(PoisonError::into_inner)
++                    .position(before.unwrap_or(leaf));
++                return Ok(position.map(|position| (path, position)));
++            }
++            entry
++        };
++        let Some(path) = Arc::get_mut(&mut entry.path) else {
++            return Ok(None);
++        };
++        let path = path.get_mut().unwrap_or_else(PoisonError::into_inner);
++        let Some(position) = path.position(before.unwrap_or(leaf)) else {
++            return Ok(None);
++        };
++        let rows = store_sql::chat_ancestor_page(&mut store.conn(), session, leaf, MAX_APPENDED)?;
++        let Some(last) = rows
++            .iter()
++            .position(|row| row.parent_id.as_deref() == Some(&entry.leaf))
++        else {
++            return Ok(None);
++        };
++        for row in rows[..=last].iter().rev() {
++            path.head -= 1;
++            if !path.visit(&row.id, path.head) {
++                return Ok(None);
++            }
++        }
++        Ok(Some((entry.path, position)))
++    }
++
++    fn estimated_bytes(&self) -> usize {
++        fn table_bytes<K, V>(map: &HashMap<K, V>) -> usize {
++            map.capacity().next_power_of_two() * (size_of::<(K, V)>() + 1)
++        }
++
++        let path = self.path.lock().unwrap_or_else(PoisonError::into_inner);
++        size_of::<Self>()
++            + size_of::<Mutex<PathIndex>>()
++            + 2 * size_of::<usize>()
++            + self.session.capacity()
++            + self.leaf.capacity()
++            + path.messages.iter().map(table_bytes).sum::<usize>()
++            + table_bytes(&path.other)
++            + path.text_bytes
++    }
++
++    fn remember(self) {
++        let mut recent = CONTINUATIONS.lock().unwrap_or_else(PoisonError::into_inner);
++        recent.retain(|entry| entry.scope != self.scope || entry.session != self.session);
++        if self.estimated_bytes() <= CACHE_BYTES {
++            recent.push(self);
++        }
++        let mut bytes = 0;
++        let keep = recent
++            .iter()
++            .rev()
++            .take(MAX_CONTINUATIONS)
++            .take_while(|entry| {
++                bytes += entry.estimated_bytes();
++                bytes <= CACHE_BYTES
++            })
++            .count();
++        let discard = recent.len() - keep;
++        recent.drain(..discard);
++    }
++}
++
++pub fn transcript_page(
++    store: &Store,
++    session: &str,
++    leaf: Option<&str>,
++    mut before: Option<&str>,
++    limit: usize,
++) -> Result<(Vec<super::StoredChatMessage>, bool)> {
++    use super::schema::chat_messages as m;
++    let scope = store.branch_scope()?;
++    let resume = Continuation::resume(store, &scope, session, leaf, before)?;
++    let resumed = resume.is_some();
++    let start = if resumed { before.or(leaf) } else { leaf };
++    let page_size = match (before, resumed) {
++        (None, _) => limit.saturating_add(1).min(BRANCH_PAGE),
++        (_, true) => limit.saturating_add(2).min(BRANCH_PAGE),
++        _ => BRANCH_PAGE,
++    };
++    let (path, mut position) = resume.unwrap_or_default();
++    let mut page = Vec::new();
++    let mut older = false;
++    let mut select = |row: store_sql::ChatAncestor| {
++        if let Some(cursor) = before {
++            if row.id == cursor {
++                before = None;
++            }
++            return false;
++        }
++        if page.len() == limit {
++            older = true;
++            return true;
++        }
++        if matches!(row.role.as_str(), "user" | "assistant") {
++            page.push(row);
++        } else {
++            older = true;
++        }
++        false
++    };
++    let mut found = false;
++    if let Some(start) = start {
++        walk_branch_until(&mut store.conn(), session, start, page_size, |row| {
++            if !path
++                .lock()
++                .unwrap_or_else(PoisonError::into_inner)
++                .visit(&row.id, position)
++            {
++                return true;
++            }
++            position += 1;
++            found = true;
++            select(row)
++        })?;
++    }
++    if !found {
++        let rows = m::table
++            .filter(m::session_id.eq(session))
++            .order((m::created_at.desc(), store_sql::rowid(m::table).desc()))
++            .select((m::id, m::role))
++            .load::<(String, String)>(&mut *store.conn())?;
++        for (id, role) in rows {
++            if select(store_sql::ChatAncestor {
++                id,
++                role,
++                parent_id: None,
++            }) {
++                break;
++            }
++        }
++    }
++    if before.is_some() {
++        return Err(system::error::anyhow!(
++            "The message is not on this chat's active branch."
++        ));
++    }
++    if found && (older || resumed) {
++        if let Some(leaf) = leaf {
++            Continuation {
++                scope,
++                session: session.to_owned(),
++                leaf: leaf.to_owned(),
++                path,
++            }
++            .remember();
++        }
++    }
++    page.reverse();
++    let messages = load_branch_messages(store, session, &page)?;
++    Ok((messages, older))
++}
+diff --git a/crates/turns/src/db/turns.rs b/crates/turns/src/db/turns.rs
+index 5983bb75..e04cb974 100644
+--- a/crates/turns/src/db/turns.rs
++++ b/crates/turns/src/db/turns.rs
+@@ -516 +516 @@ impl MessageWrites<'_> {
+-#[derive(Queryable, Selectable)]
++#[derive(Queryable, QueryableByName, Selectable)]
+@@ -520 +520 @@ pub struct BranchMessage {
+-    parent_id: Option<String>,
++    pub parent_id: Option<String>,
+@@ -528,3 +528,7 @@ pub struct BranchMessage {
+-pub fn branch_to_root(store: &Store, session: &str, selected: &str) -> Result<Vec<BranchMessage>> {
+-    use schema::chat_messages as m;
+-    use std::collections::HashMap;
++#[derive(QueryableByName)]
++struct NativeAncestor {
++    #[diesel(embed)]
++    message: BranchMessage,
++    #[diesel(sql_type = Bool)]
++    possible: bool,
++}
+@@ -531,0 +536,16 @@ pub fn branch_to_root(store: &Store, session: &str, selected: &str) -> Result<Ve
++pub fn visit_branch_until(
++    store: &Store,
++    session: &str,
++    leaf: &str,
++    tool: Option<&str>,
++    mut visit: impl FnMut(&BranchMessage, bool) -> Result<bool>,
++) -> Result<()> {
++    use diesel::sqlite::expression::dsl::{json_array_length, json_extract_string};
++    use schema::chat_messages as m;
++    let possible_tool = diesel::dsl::case_when(
++        tool.is_some().into_sql::<Bool>(),
++        json_array_length(m::parts_json)
++            .ne(1)
++            .or(json_extract_string(m::parts_json, "$[0].tool").is(tool.unwrap_or_default())),
++    )
++    .otherwise(false.into_sql::<Bool>());
+@@ -532,0 +553,46 @@ pub fn branch_to_root(store: &Store, session: &str, selected: &str) -> Result<Ve
++        .filter(m::session_id.eq(session))
++        .select((BranchMessage::as_select(), possible_tool));
++    let first = rows
++        .filter(m::id.eq(leaf))
++        .first(&mut *store.conn())
++        .optional()?;
++    let Some((message, possible)) = first else {
++        let fallback = rows
++            .order((m::created_at.desc(), store_sql::rowid(m::table).desc()))
++            .load(&mut *store.conn())?;
++        for (message, possible) in fallback {
++            if visit(&message, possible)? {
++                break;
++            }
++        }
++        return Ok(());
++    };
++    if visit(&message, possible)? {
++        return Ok(());
++    }
++    let mut seen = std::collections::HashSet::from([message.id]);
++    let mut next = message.parent_id;
++    let mut limit = 32;
++    while let Some(id) = next.take() {
++        let page = store_sql::native_ancestor_page::<NativeAncestor>(
++            &mut store.conn(),
++            session,
++            &id,
++            tool,
++            limit,
++        )?;
++        for NativeAncestor { message, possible } in page {
++            if seen.contains(&message.id) || visit(&message, possible)? {
++                return Ok(());
++            }
++            seen.insert(message.id);
++            next = message.parent_id;
++        }
++        limit = (limit * 4).min(super::links::BRANCH_PAGE as i64);
++    }
++    Ok(())
++}
++
++fn branch_rows(store: &Store, session: &str) -> Result<Vec<BranchMessage>> {
++    use schema::chat_messages as m;
++    Ok(m::table
+@@ -536 +602,6 @@ pub fn branch_to_root(store: &Store, session: &str, selected: &str) -> Result<Ve
+-        .load(&mut *store.conn())?;
++        .load(&mut *store.conn())?)
++}
++
++pub fn branch_to_root(store: &Store, session: &str, selected: &str) -> Result<Vec<BranchMessage>> {
++    use std::collections::HashMap;
++    let rows = branch_rows(store, session)?;
+diff --git a/crates/turns/src/interrupt.rs b/crates/turns/src/interrupt.rs
+index 7a124fb4..00800b21 100644
+--- a/crates/turns/src/interrupt.rs
++++ b/crates/turns/src/interrupt.rs
+@@ -87 +87 @@ impl Turns {
+-                    Some(TurnState::Reserved { turn_id }) => turn_id.as_ref(),
++                    Some(TurnState::Reserved { turn_id, .. }) => turn_id.as_ref(),
+@@ -115 +115 @@ impl Turns {
+-                TurnState::Reserved { turn_id } => {
++                TurnState::Reserved { turn_id, .. } => {
+@@ -124,2 +124,2 @@ impl Turns {
+-                TurnState::Switching => {
+-                    *state = TurnState::Switching;
++                switching @ TurnState::Switching(_) => {
++                    *state = switching;
+diff --git a/crates/turns/src/launch.rs b/crates/turns/src/launch.rs
+index d68afaaa..3717ca00 100644
+--- a/crates/turns/src/launch.rs
++++ b/crates/turns/src/launch.rs
+@@ -28,3 +28 @@ impl Turns {
+-        if self.deleting_sessions.lock().unwrap().contains(&sid)
+-            || !matches!(turns.get(&sid), Some(TurnState::Reserved { .. }))
+-        {
++        if self.deleting_sessions.lock().unwrap().contains(&sid) || !guard.owns(turns.get(&sid)) {
+@@ -386,5 +384 @@ impl Turns {
+-                turns.insert(
+-                    session_id.to_string(),
+-                    TurnState::Reserved { turn_id: None },
+-                );
+-                SlotHolder::HeldReply(Reservation::adopt(self, session_id))
++                SlotHolder::HeldReply(Reservation::reserve(self, session_id, turns))
+diff --git a/crates/turns/src/slot.rs b/crates/turns/src/slot.rs
+index de8adc29..73916afe 100644
+--- a/crates/turns/src/slot.rs
++++ b/crates/turns/src/slot.rs
+@@ -22,2 +22,5 @@ pub(crate) enum TurnState {
+-    Reserved { turn_id: Option<String> },
+-    Switching,
++    Reserved {
++        turn_id: Option<String>,
++        token: uuid::Uuid,
++    },
++    Switching(uuid::Uuid),
+@@ -40 +43 @@ impl Occupied {
+-            TurnState::Reserved { turn_id } => Occupied::Running {
++            TurnState::Reserved { turn_id, .. } => Occupied::Running {
+@@ -46 +49 @@ impl Occupied {
+-            TurnState::Switching => Occupied::Switching,
++            TurnState::Switching(_) => Occupied::Switching,
+@@ -85,5 +88 @@ impl<'a> Admission<'a> {
+-        self.slots.insert(
+-            self.session_id.to_string(),
+-            TurnState::Reserved { turn_id: None },
+-        );
+-        Reservation::adopt(self.host, self.session_id)
++        Reservation::reserve(self.host, self.session_id, &mut self.slots)
+@@ -96,2 +95 @@ impl<'a> Admission<'a> {
+-        let Some(TurnState::Reserved { turn_id: reserved }) = slots.get_mut(&guard.session_id)
+-        else {
++        if !guard.bind_locked(&mut slots, turn_id) {
+@@ -100,2 +98 @@ impl<'a> Admission<'a> {
+-        };
+-        *reserved = Some(turn_id.to_string());
++        }
+@@ -151,0 +149 @@ pub struct Reservation {
++    token: uuid::Uuid,
+@@ -156 +154,21 @@ impl Reservation {
+-    pub(crate) fn adopt(host: &Arc<Turns>, session_id: &str) -> Self {
++    pub(crate) fn reserve(
++        host: &Arc<Turns>,
++        session_id: &str,
++        slots: &mut HashMap<String, TurnState>,
++    ) -> Self {
++        let guard = Self::adopt(host, session_id);
++        slots.insert(
++            session_id.to_string(),
++            TurnState::Reserved {
++                turn_id: None,
++                token: guard.token,
++            },
++        );
++        guard
++    }
++
++    pub(crate) fn owns(&self, state: Option<&TurnState>) -> bool {
++        matches!(state, Some(TurnState::Reserved { token, .. }) if *token == self.token)
++    }
++
++    fn adopt(host: &Arc<Turns>, session_id: &str) -> Self {
+@@ -159,0 +178 @@ impl Reservation {
++            token: uuid::Uuid::new_v4(),
+@@ -181,4 +200 @@ impl Reservation {
+-        turns.insert(
+-            session_id.to_string(),
+-            TurnState::Reserved { turn_id: None },
+-        );
++        let guard = Self::reserve(host, session_id, &mut turns);
+@@ -188,5 +204 @@ impl Reservation {
+-        Some(Self {
+-            host: host.clone(),
+-            session_id: session_id.to_string(),
+-            armed: true,
+-        })
++        Some(guard)
+@@ -198 +210 @@ impl Reservation {
+-        reservation: TurnState,
++        switching: bool,
+@@ -213 +225 @@ impl Reservation {
+-            || (matches!(reservation, TurnState::Reserved { .. })
++            || (!switching
+@@ -224,6 +236,7 @@ impl Reservation {
+-        turns.insert(session_id.to_string(), reservation);
+-        Some(Self {
+-            host: host.clone(),
+-            session_id: session_id.to_string(),
+-            armed: true,
+-        })
++        if switching {
++            let guard = Self::adopt(host, session_id);
++            turns.insert(session_id.to_string(), TurnState::Switching(guard.token));
++            Some(guard)
++        } else {
++            Some(Self::reserve(host, session_id, &mut turns))
++        }
+@@ -251,4 +264,4 @@ impl Reservation {
+-            if !matches!(
+-                turns.get(&self.session_id),
+-                Some(TurnState::Reserved { .. } | TurnState::Switching)
+-            ) {
++            let slot = turns.get(&self.session_id);
++            if !self.owns(slot)
++                && !matches!(slot, Some(TurnState::Switching(token)) if *token == self.token)
++            {
+@@ -290,3 +303,5 @@ impl Reservation {
+-    pub async fn bind(&self, turn_id: &str) {
+-        if let Some(TurnState::Reserved { turn_id: reserved }) =
+-            self.host.slots.lock().await.get_mut(&self.session_id)
++    fn bind_locked(&self, slots: &mut HashMap<String, TurnState>, turn_id: &str) -> bool {
++        if let Some(TurnState::Reserved {
++            turn_id: reserved,
++            token,
++        }) = slots.get_mut(&self.session_id)
+@@ -294 +309,4 @@ impl Reservation {
+-            *reserved = Some(turn_id.to_string());
++            if *token == self.token {
++                *reserved = Some(turn_id.to_string());
++                return true;
++            }
+@@ -295,0 +314,5 @@ impl Reservation {
++        false
++    }
++
++    pub async fn bind(&self, turn_id: &str) {
++        self.bind_locked(&mut *self.host.slots.lock().await, turn_id);
+@@ -309,0 +333,12 @@ impl Reservation {
++    pub fn prepare_with_text(
++        &self,
++        text: String,
++        session: &StoredChatSession,
++        project: LocalProject,
++        turn: &StoredChatTurn,
++        assistant: WireMessage,
++    ) -> Result<TurnStart> {
++        crate::ctx::turn_ctx_from_text(self.host.clone(), text, session, project, turn, assistant)
++            .map(TurnStart)
++    }
++
+@@ -345 +380,11 @@ impl Drop for Reservation {
+-        tokio::spawn(async move { Reservation::adopt(&host, &session_id).release().await });
++        let token = self.token;
++        tokio::spawn(async move {
++            Self {
++                host,
++                session_id,
++                token,
++                armed: true,
++            }
++            .release()
++            .await;
++        });
+@@ -394,10 +439 @@ impl Turns {
+-                Reservation::claim_idle(
+-                    self,
+-                    session_id,
+-                    TurnState::Reserved { turn_id: None },
+-                    allow_queued,
+-                )
+-                .await
+-            }
+-            Reserve::Switch => {
+-                Reservation::claim_idle(self, session_id, TurnState::Switching, true).await
++                Reservation::claim_idle(self, session_id, false, allow_queued).await
+@@ -404,0 +441 @@ impl Turns {
++            Reserve::Switch => Reservation::claim_idle(self, session_id, true, true).await,
+@@ -423,9 +460,3 @@ impl Turns {
+-                {
+-                    let mut turns = self.slots.lock().await;
+-                    if !matches!(turns.get(session_id), Some(TurnState::Draining)) {
+-                        return None;
+-                    }
+-                    turns.insert(
+-                        session_id.to_string(),
+-                        TurnState::Reserved { turn_id: None },
+-                    );
++                let mut turns = self.slots.lock().await;
++                if !matches!(turns.get(session_id), Some(TurnState::Draining)) {
++                    return None;
+@@ -433 +464 @@ impl Turns {
+-                Some(Reservation::adopt(self, session_id))
++                Some(Reservation::reserve(self, session_id, &mut turns))
+diff --git a/ui/src/api.gen.ts b/ui/src/api.gen.ts
+index 94b1c33c..8e1ec4e7 100644
+--- a/ui/src/api.gen.ts
++++ b/ui/src/api.gen.ts
+@@ -820,0 +821,2 @@ export type SelectBranchReq = { leafId: string };
++export type SelectedBranch = { ok: boolean; activeLeafId: string };
++
+@@ -1447 +1449 @@ export interface Commands {
+-    output: OkReply;
++    output: SelectedBranch;
+diff --git a/ui/src/api.schema.json b/ui/src/api.schema.json
+index 510521ba..50339437 100644
+--- a/ui/src/api.schema.json
++++ b/ui/src/api.schema.json
+@@ -1094 +1094 @@
+-        "$ref": "#/$defs/OkReply"
++        "$ref": "#/$defs/SelectedBranch"
+@@ -17451,0 +17452,15 @@
++    "SelectedBranch": {
++      "type": "object",
++      "properties": {
++        "ok": {
++          "type": "boolean"
++        },
++        "activeLeafId": {
++          "type": "string"
++        }
++      },
++      "required": [
++        "ok",
++        "activeLeafId"
++      ]
++    },
+diff --git a/ui/src/components/CsvTable.tsx b/ui/src/components/CsvTable.tsx
+index c1938c86..5bd08c35 100644
+--- a/ui/src/components/CsvTable.tsx
++++ b/ui/src/components/CsvTable.tsx
+@@ -3 +2,0 @@ import {
+-  columnFilteringFeature,
+@@ -6 +4,0 @@ import {
+-  createFilteredRowModel,
+@@ -8 +5,0 @@ import {
+-  globalFilteringFeature,
+@@ -17 +14 @@ import { ArrowDown, ArrowUp, Search } from "lucide-react";
+-import { useDeferredValue, useLayoutEffect, useMemo, useRef, useState } from "react";
++import { useCallback, useDeferredValue, useLayoutEffect, useMemo, useRef, useState } from "react";
+@@ -38,3 +34,0 @@ const features = tableFeatures({
+-  columnFilteringFeature,
+-  globalFilteringFeature,
+-  filteredRowModel: createFilteredRowModel(),
+@@ -45,3 +38,0 @@ type Row = string[];
+-const includesCell = (row: { original: Row }, columnId: string, query: string) =>
+-  row.original[Number(columnId)]?.toLowerCase().includes(query) ?? false;
+-
+@@ -52,4 +42,0 @@ function buildSchema(rows: Row[]) {
+-  const numeric = Array.from({ length: columnCount }, (_, i) => {
+-    const values = body.map((row) => row[i]?.trim()).filter(Boolean);
+-    return values.length > 0 && values.every((value) => NUMBER.test(value));
+-  });
+@@ -57,4 +44,11 @@ function buildSchema(rows: Row[]) {
+-  const widths = labels.map((label, i) => {
+-    const longest = body.reduce((max, row) => Math.max(max, row[i]?.length ?? 0), label.length);
+-    return Math.min(Math.max(Math.round(longest * CHAR_WIDTH) + 44, MIN_COLUMN_WIDTH), MAX_INITIAL_COLUMN_WIDTH);
+-  });
++  const longest = labels.map((label) => label.length);
++  const numeric = labels.map<boolean | undefined>(() => undefined);
++  for (const row of body) {
++    for (let i = 0; i < row.length; i++) {
++      const cell = row[i];
++      longest[i] = Math.max(longest[i], cell.length);
++      if (numeric[i] === false) continue;
++      const value = cell.trim();
++      if (value) numeric[i] = NUMBER.test(value);
++    }
++  }
+@@ -70 +64 @@ function buildSchema(rows: Row[]) {
+-    size: widths[i],
++    size: Math.min(Math.max(Math.round(longest[i] * CHAR_WIDTH) + 44, MIN_COLUMN_WIDTH), MAX_INITIAL_COLUMN_WIDTH),
+@@ -101 +95 @@ export function CsvTable({
+-  const table = useTable({
++  const table = useTable(useMemo(() => ({
+@@ -105,5 +99,2 @@ export function CsvTable({
+-    columnResizeMode: "onChange",
+-    globalFilterFn: includesCell,
+-    getColumnCanGlobalFilter: () => true,
+-    state: { globalFilter },
+-  });
++    columnResizeMode: "onChange" as const,
++  }), [body, columns]));
+@@ -111 +102,4 @@ export function CsvTable({
+-  const { rows } = table.getRowModel();
++  const sortedRows = table.getRowModel().rows;
++  const rows = useMemo(() => globalFilter
++    ? sortedRows.filter((row) => row.original.some((cell) => cell.toLowerCase().includes(globalFilter)))
++    : sortedRows, [sortedRows, globalFilter]);
+@@ -114 +108,36 @@ export function CsvTable({
+-  const totalWidth = gutterWidth + table.getTotalSize();
++  const totalWidth = gutterWidth + useMemo(() => table.getTotalSize(), [table]);
++
++  const headerCells = useMemo(() => table.getHeaderGroups()[0]?.headers.map((header) => {
++    const { column } = header;
++    const index = Number(column.id);
++    const sorted = column.getIsSorted();
++    return (
++      <div
++        key={header.id}
++        role="columnheader"
++        aria-sort={sorted === "asc" ? "ascending" : sorted === "desc" ? "descending" : undefined}
++        className="group relative shrink-0"
++        style={{ width: column.getSize() }}
++      >
++        <button
++          type="button"
++          className={`flex h-full w-full items-center gap-1 px-3 text-xs font-medium text-subtext hover:text-text hover:bg-hover-faint cursor-pointer ${numeric[index] ? "flex-row-reverse" : ""}`}
++          onClick={column.getToggleSortingHandler()}
++        >
++          <span className="min-w-0 truncate">{labels[index]}</span>
++          {sorted === "desc" ? (
++            <ArrowDown size={12} className="shrink-0" />
++          ) : (
++            <ArrowUp size={12} className={`shrink-0 ${sorted ? "" : "opacity-0 group-hover:opacity-40"}`} />
++          )}
++        </button>
++        <div
++          aria-hidden="true"
++          className={`absolute right-0 top-0 h-full w-1.5 cursor-col-resize touch-none select-none hover:bg-resizer-hover ${column.getIsResizing() ? "bg-resizer-hover" : ""}`}
++          onMouseDown={header.getResizeHandler()}
++          onTouchStart={header.getResizeHandler()}
++          onDoubleClick={() => column.resetSize()}
++        />
++      </div>
++    );
++  }), [table, numeric, labels]);
+@@ -122 +151 @@ export function CsvTable({
+-    getItemKey: (index) => rows[index].id,
++    getItemKey: useCallback((index: number) => rows[index].id, [rows]),
+@@ -127,0 +157,11 @@ export function CsvTable({
++  const horizontal = useVirtualizer({
++    horizontal: true,
++    count: leafColumns.length,
++    getScrollElement: () => scrollRef.current,
++    estimateSize: (index) => leafColumns[index].getSize(),
++    paddingStart: gutterWidth,
++    initialOffset: initialScroll.current?.left,
++    overscan: 4,
++  });
++  useLayoutEffect(() => horizontal.measure(), [horizontal, columns, table.state.columnSizing]);
++  const visibleColumns = horizontal.getVirtualItems();
+@@ -193 +233 @@ export function CsvTable({
+-          aria-colcount={columns.length}
++          aria-colcount={columns.length + 1}
+@@ -200,34 +240 @@ export function CsvTable({
+-              {table.getHeaderGroups()[0]?.headers.map((header) => {
+-                const { column } = header;
+-                const index = Number(column.id);
+-                const sorted = column.getIsSorted();
+-                return (
+-                  <div
+-                    key={header.id}
+-                    role="columnheader"
+-                    aria-sort={sorted === "asc" ? "ascending" : sorted === "desc" ? "descending" : undefined}
+-                    className="group relative shrink-0"
+-                    style={{ width: column.getSize() }}
+-                  >
+-                    <button
+-                      type="button"
+-                      className={`flex h-full w-full items-center gap-1 px-3 text-xs font-medium text-subtext hover:text-text hover:bg-hover-faint cursor-pointer ${numeric[index] ? "flex-row-reverse" : ""}`}
+-                      onClick={column.getToggleSortingHandler()}
+-                    >
+-                      <span className="min-w-0 truncate">{labels[index]}</span>
+-                      {sorted === "desc" ? (
+-                        <ArrowDown size={12} className="shrink-0" />
+-                      ) : (
+-                        <ArrowUp size={12} className={`shrink-0 ${sorted ? "" : "opacity-0 group-hover:opacity-40"}`} />
+-                      )}
+-                    </button>
+-                    <div
+-                      aria-hidden="true"
+-                      className={`absolute right-0 top-0 h-full w-1.5 cursor-col-resize touch-none select-none hover:bg-resizer-hover ${column.getIsResizing() ? "bg-resizer-hover" : ""}`}
+-                      onMouseDown={header.getResizeHandler()}
+-                      onTouchStart={header.getResizeHandler()}
+-                      onDoubleClick={() => column.resetSize()}
+-                    />
+-                  </div>
+-                );
+-              })}
++              {headerCells}
+@@ -247 +254 @@ export function CsvTable({
+-                  <div role="rowheader" className="sticky left-0 z-[1] shrink-0 bg-background border-e border-border-variant pe-2 text-end text-xs leading-7 text-muted tabular-nums select-none" style={{ width: gutterWidth }}>
++                  <div role="rowheader" aria-colindex={1} className="sticky left-0 z-[1] shrink-0 bg-background border-e border-border-variant pe-2 text-end text-xs leading-7 text-muted tabular-nums select-none" style={{ width: gutterWidth }}>
+@@ -250,2 +257,2 @@ export function CsvTable({
+-                  {leafColumns.map((column) => {
+-                    const value = row.original[Number(column.id)] ?? "";
++                  {visibleColumns.map(({ index, start, size }) => {
++                    const value = row.original[index] ?? "";
+@@ -254 +261 @@ export function CsvTable({
+-                        key={column.id}
++                        key={index}
+@@ -255,0 +263 @@ export function CsvTable({
++                        aria-colindex={index + 2}
+@@ -257,2 +265,2 @@ export function CsvTable({
+-                        className={`shrink-0 truncate px-3 leading-7 ${numeric[Number(column.id)] ? "text-end tabular-nums" : ""}`}
+-                        style={{ width: column.getSize() }}
++                        className={`absolute truncate px-3 leading-7 ${numeric[index] ? "text-end tabular-nums" : ""}`}
++                        style={{ left: start, width: size }}
+diff --git a/ui/src/eventSocket.ts b/ui/src/eventSocket.ts
+index fd441f23..7a78a9d1 100644
+--- a/ui/src/eventSocket.ts
++++ b/ui/src/eventSocket.ts
+@@ -10 +10 @@ export interface EventFeed {
+-  onOpen: () => void;
++  onOpen: (coveredFirstReads?: boolean) => void;
+@@ -39,0 +40,10 @@ let streamCheck: { source: EventSource; works?: boolean } | null = null;
++let startup: { id: number; state: "waiting" | "ready" | "covered" | "down" } | undefined;
++
++export function prepareLocalFeed() {
++  if (socket || location.pathname === "/remote-launch") return;
++  startup = { id: ++lastId, state: "waiting" };
++  connect();
++  return () => {
++    if (startup?.state === "ready") startup.state = "covered";
++  };
++}
+@@ -116,0 +127 @@ function connect() {
++    startup = undefined;
+@@ -132,0 +144 @@ function connect() {
++    if (startup) send({ type: "subscribe", id: startup.id, machine: "local" });
+@@ -157,0 +170,6 @@ function connect() {
++    if (startup && frame.id === startup.id) {
++      if (frame.type === "ready" || frame.type === "down") startup.state = frame.type;
++      else if (startup.state === "covered") startup.state = "ready";
++      return;
++    }
++
+@@ -188 +206,2 @@ function subscribe(feed: EventFeed) {
+-  const id = ++lastId;
++  const pending = feed.machine === "local" ? startup : undefined;
++  const id = pending?.id ?? ++lastId;
+@@ -193 +212,11 @@ function subscribe(feed: EventFeed) {
+-  send({ type: "subscribe", id, machine: feed.machine });
++  if (!pending) {
++    send({ type: "subscribe", id, machine: feed.machine });
++    return;
++  }
++  startup = undefined;
++  if (pending.state === "waiting") return;
++  queueMicrotask(() => {
++    if (!subscriptions.has(id)) return;
++    if (pending.state === "down") feed.onError();
++    else feed.onOpen(pending.state === "covered");
++  });
+diff --git a/ui/src/events.ts b/ui/src/events.ts
+index 8534906b..3573fc9d 100644
+--- a/ui/src/events.ts
++++ b/ui/src/events.ts
+@@ -75 +75 @@ export interface OrxEventHandlers {
+-  onReconnect?: () => void;
++  onReconnect?: (coveredFirstReads?: boolean) => void;
+@@ -264,0 +265 @@ export function createEvents(client: WorkspaceClient, machine: string) {
++  let feedOpen = false;
+@@ -297,0 +299 @@ export function createEvents(client: WorkspaceClient, machine: string) {
++          feedOpen = false;
+@@ -301 +303,2 @@ export function createEvents(client: WorkspaceClient, machine: string) {
+-        onOpen() {
++        onOpen(coveredFirstReads) {
++          feedOpen = true;
+@@ -311 +314 @@ export function createEvents(client: WorkspaceClient, machine: string) {
+-            ref.current.onReconnect?.();
++            ref.current.onReconnect?.(coveredFirstReads);
+@@ -384,0 +388 @@ export function createEvents(client: WorkspaceClient, machine: string) {
++        feedOpen = false;
+@@ -432,0 +437 @@ export function createEvents(client: WorkspaceClient, machine: string) {
++    hasLiveFeed: () => feedOpen,
+diff --git a/ui/src/main.tsx b/ui/src/main.tsx
+index cd9adc8a..810ee8a8 100644
+--- a/ui/src/main.tsx
++++ b/ui/src/main.tsx
+@@ -4,0 +5 @@ import { loadDictionary } from "./dictionaries";
++import { prepareLocalFeed } from "./eventSocket";
+@@ -39,0 +41 @@ window.addEventListener("drop", (event) => {
++const beforeRender = prepareLocalFeed();
+@@ -40,0 +43 @@ void loadDictionary(locale).then(() => import("./AppRoot")).then(({ AppRoot }) =
++  beforeRender?.();
+diff --git a/ui/src/queries/Events.tsx b/ui/src/queries/Events.tsx
+index 7345ab94..9d7c9a2d 100644
+--- a/ui/src/queries/Events.tsx
++++ b/ui/src/queries/Events.tsx
+@@ -161 +161 @@ export function QueryEvents() {
+-    onReconnect() {
++    onReconnect(coveredFirstReads) {
+@@ -163 +163 @@ export function QueryEvents() {
+-      void repairLiveQueries();
++      if (!coveredFirstReads) void repairLiveQueries();
+diff --git a/ui/src/queries/chat.ts b/ui/src/queries/chat.ts
+index c95c677b..77706a12 100644
+--- a/ui/src/queries/chat.ts
++++ b/ui/src/queries/chat.ts
+@@ -8,0 +9 @@ import { LOCAL_PREFIX, outlastsNewMessage } from "./chatState";
++import type { ChatHistory } from "./chatStore";
+@@ -17,0 +19,2 @@ import type { ownTranscript } from "../chatRendering";
++const MAX_BRANCH_WINDOW_MESSAGES = 128;
++
+@@ -80 +83 @@ export function createChatQueries(
+-  type History = Awaited<ReturnType<typeof api.getChatMessages>>;
++  type History = ChatHistory;
+@@ -93 +96 @@ export function createChatQueries(
+-            const page = await api.getChatMessages(sessionId, signal, earlier);
++            const page = await api.getChatMessages(sessionId, signal, { ...earlier, compact: true });
+@@ -97 +100,6 @@ export function createChatQueries(
+-            return { ...latest, hasEarlier: page.hasEarlier, messages: [...page.messages.filter((row) => !known.has(row.id)), ...latest.messages] };
++            return {
++              ...latest,
++              hasEarlier: page.hasEarlier,
++              branchOnly: latest.branchOnly || page.branchOnly,
++              messages: [...page.messages.filter((row) => !known.has(row.id)), ...latest.messages],
++            };
+@@ -102 +110 @@ export function createChatQueries(
+-          if (request === "branch" || !before || before.branchOnly) {
++          if (request === "branch" || !before || before.needsBranch) {
+@@ -104,0 +113,4 @@ export function createChatQueries(
++          if (before.branchOnly) {
++            const first = activePath(before.messages, before.activeLeafId).at(0);
++            return api.getChatMessages(sessionId, signal, { from: first?.id, compact: true });
++          }
+@@ -131,0 +144,3 @@ export function createChatQueries(
++        const windowLeaf = events.hasLiveFeed() && current === before && !earlier && !optimistic.length
++          && (data.branchOnly || data.hasEarlier) && data.messages.length <= MAX_BRANCH_WINDOW_MESSAGES
++          ? data.messages.find((message) => message.id === data.activeLeafId)?.id : undefined;
+@@ -133,0 +149,2 @@ export function createChatQueries(
++          windowLeaf,
++          previousBranch: windowLeaf && request === "branch" && windowLeaf === before?.activeLeafId ? before.previousBranch : undefined,
+@@ -719 +736 @@ export const mutSelectChatBranch = mutations.define({
+-      onSuccess(() => {
++      onSuccess(({ activeLeafId }) => {
+@@ -721,0 +739,4 @@ export const mutSelectChatBranch = mutations.define({
++        if (activeLeafId && snapshot === before && activeLeafId !== snapshot.activeLeafId && ws.events.hasLiveFeed()) {
++          ws.chat.dispatchChat("", { type: "activeLeaf", sessionId, leafId: activeLeafId }, true);
++          return;
++        }
+diff --git a/ui/src/queries/chatStore.ts b/ui/src/queries/chatStore.ts
+index 1d9ccc8d..129b64a2 100644
+--- a/ui/src/queries/chatStore.ts
++++ b/ui/src/queries/chatStore.ts
+@@ -9,0 +10,2 @@ type Snapshot = Awaited<ReturnType<import("../api").Api["getChatMessages"]>>;
++type BranchWindow = Pick<Snapshot, "messages" | "activeLeafId" | "hasEarlier" | "branchOnly">;
++export type ChatHistory = Snapshot & { windowLeaf?: string; previousBranch?: BranchWindow };
+@@ -47,0 +50,7 @@ export function createChatStore(
++    if (existingOnly && action.type === "activeLeaf") {
++      const state = queryClient.getQueryState(options.queryKey);
++      if (state?.status === "success" && state.data?.activeLeafId === action.leafId && !state.data.needsBranch) {
++        const full = queryClient.getQueryData(getFullChatMessagesQuery(action.sessionId).queryKey);
++        if (!full || full.activeLeafId === action.leafId) return;
++      }
++    }
+@@ -67 +76 @@ export function createChatStore(
+-    const snapshot: Snapshot = {
++    const snapshot: ChatHistory = {
+@@ -77,0 +87,13 @@ export function createChatStore(
++    if (existingOnly && action.type === "activeLeaf" && action.leafId && previous?.windowLeaf &&
++        query?.state.fetchStatus === "idle" && query.state.status === "success" && !invalidated) {
++      const { messages, activeLeafId, hasEarlier, branchOnly, previousBranch, windowLeaf } = previous;
++      if (previousBranch?.activeLeafId === action.leafId) {
++        Object.assign(snapshot, previousBranch, { needsBranch: false, windowLeaf: action.leafId });
++      }
++      if (windowLeaf === action.leafId) {
++        snapshot.windowLeaf = windowLeaf;
++        snapshot.previousBranch = previousBranch;
++      } else if (activeLeafId === windowLeaf) {
++        snapshot.previousBranch = { messages, activeLeafId, hasEarlier, branchOnly };
++      }
++    }
+diff --git a/ui/src/routePages.tsx b/ui/src/routePages.tsx
+index bcf046b2..9e19786e 100644
+--- a/ui/src/routePages.tsx
++++ b/ui/src/routePages.tsx
+@@ -4 +4 @@ import { isCancelledError, useQuery } from "@tanstack/react-query";
+-import { useRouteContext, Link, useNavigate, type ErrorComponentProps } from "@tanstack/react-router";
++import { useRouteContext, Link, useNavigate, useRouter, type ErrorComponentProps } from "@tanstack/react-router";
+@@ -45,0 +46 @@ function Resume({ projectId }: { projectId?: string }) {
++  const { history } = useRouter();
+@@ -48,0 +50 @@ function Resume({ projectId }: { projectId?: string }) {
++    const origin = history.location.href;
+@@ -52 +54 @@ function Resume({ projectId }: { projectId?: string }) {
+-      .then((href) => { if (current) void navigate({ href, replace: true }); })
++      .then((href) => { if (current && history.location.href === origin) void navigate({ href, replace: true }); })
+@@ -54 +56 @@ function Resume({ projectId }: { projectId?: string }) {
+-        if (!current) return;
++        if (!current || history.location.href !== origin) return;
+@@ -59 +61 @@ function Resume({ projectId }: { projectId?: string }) {
+-  }, [projectId, attempt, navigate, runtime.kind, workspace]);
++  }, [projectId, attempt, navigate, history, runtime.kind, workspace]);
+diff --git a/ui/vite.config.ts b/ui/vite.config.ts
+index a5e4e8b4..732087e8 100644
+--- a/ui/vite.config.ts
++++ b/ui/vite.config.ts
+@@ -5 +5 @@ import { execFile } from "node:child_process";
+-import { cpSync, createReadStream, readFileSync, statSync } from "node:fs";
++import { cpSync, createReadStream, readFileSync, statSync, writeFileSync } from "node:fs";
+@@ -9,0 +10 @@ import { promisify } from "node:util";
++import { gzipSync } from "node:zlib";
+@@ -175,0 +177,11 @@ export default defineConfig({
++    {
++      name: "dashboard-compression",
++      apply: "build",
++      writeBundle(options, bundle) {
++        for (const name of Object.keys(bundle)) {
++          if (!/^assets\/.*\.(js|css)$/.test(name)) continue;
++          const path = join(options.dir ?? outDir, name);
++          if (statSync(path).size >= 32 * 1024) writeFileSync(path + ".gz", gzipSync(readFileSync(path)));
++        }
++      },
++    },
