@@ -28,6 +28,7 @@ interface Answer {
 
 const feeds = new Map<EventFeed, () => void>();
 const subscriptions = new Map<number, EventFeed>();
+const prefixes = new Map<number, { session: string; message: string; part: string; text: string }>();
 const answers = new Map<number, Answer>();
 let lastId = 0;
 let socket: WebSocket | null = null;
@@ -128,6 +129,7 @@ function connect() {
     if (opened) takesRequests = nextAttempt();
     else settleAttempt(false);
     subscriptions.clear();
+    prefixes.clear();
     for (const answer of answers.values()) answer.settle("closed");
     attempt.close();
     if (!usesSources) {
@@ -141,7 +143,7 @@ function connect() {
 
   attempt.onopen = () => {
     send({ type: "hello" });
-    if (startup) send({ type: "subscribe", id: startup.id, machine: "local" });
+    if (startup) send({ type: "subscribe", id: startup.id, machine: "local", append: true });
     if (!usesSources) for (const feed of feeds.keys()) subscribe(feed);
   };
 
@@ -165,6 +167,17 @@ function connect() {
       streamCheck = null;
       if (usesSources) leaveSources();
       return;
+    }
+
+    if (frame.type === "event" && (startup?.id === frame.id || subscriptions.get(frame.id)?.machine === "local")) {
+      if (frame.event === "resync.required") prefixes.delete(frame.id);
+      if (frame.event === "chat.message" || frame.event === "chat.message.append") {
+        if (!restoreMessage(frame)) {
+          console.error("Chat update lost its preceding text. Reconnecting.");
+          end();
+          return;
+        }
+      }
     }
 
     if (startup && frame.id === startup.id) {
@@ -202,15 +215,32 @@ function send(frame: ClientFrame) {
   socket?.send(JSON.stringify(frame));
 }
 
+function restoreMessage(frame: Extract<ServerFrame, { type: "event" }>) {
+  const { message, sessionId } = frame.data as UiEventMap["chat.message"];
+  const previous = prefixes.get(frame.id);
+  prefixes.delete(frame.id);
+  const part = message.parts.at(0);
+  if (frame.event === "chat.message.append") {
+    if (!previous || previous.session !== sessionId || previous.message !== message.id || previous.part !== part?.id || part.text == null) return false;
+    part.text = previous.text + part.text;
+    frame.event = "chat.message";
+  }
+  if (message.role === "assistant" && message.completedAt == null && message.parts.length === 1 && part?.type === "text" && part.text != null && part.text.length <= 1024 * 1024) {
+    prefixes.set(frame.id, { session: sessionId, message: message.id, part: part.id, text: part.text });
+  }
+  return true;
+}
+
 function subscribe(feed: EventFeed) {
   const pending = feed.machine === "local" ? startup : undefined;
   const id = pending?.id ?? ++lastId;
   subscriptions.set(id, feed);
   feeds.set(feed, () => {
+    prefixes.delete(id);
     if (subscriptions.delete(id)) send({ type: "unsubscribe", id });
   });
   if (!pending) {
-    send({ type: "subscribe", id, machine: feed.machine });
+    send({ type: "subscribe", id, machine: feed.machine, append: feed.machine === "local" });
     return;
   }
   startup = undefined;

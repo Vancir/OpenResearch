@@ -8346,6 +8346,10 @@
             "machine": {
               "type": "string"
             },
+            "append": {
+              "type": "boolean",
+              "default": false
+            },
             "type": {
               "type": "string",
               "const": "subscribe"

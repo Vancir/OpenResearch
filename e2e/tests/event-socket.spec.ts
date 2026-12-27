@@ -242,6 +242,38 @@ async function openRawSocket(url: string) {
   }
 }
 
+test('local text appends survive reload and plain subscribers still receive full replies', async ({ page, project, orx, agent }) => {
+  const browser = watchWindow(page)
+  const plain = await openRawSocket(orx.url)
+  const start = '第一段 🌱'
+  const middle = ' 和第二段'
+  const end = ' 到最后。'
+  try {
+    plain.send({ type: 'subscribe', id: 1, machine: 'local' })
+    await expect.poll(() => plain.states(1)).toContain('ready')
+    agent.script('Send text in parts.', [{ say: start }, { say: middle }, { hold: 'before-reload' }, { say: end }])
+    await project.open(page)
+    await send(page, 'Send text in parts.')
+    await agent.reached('before-reload')
+    await expect(page.getByText(start + middle, { exact: true })).toBeVisible()
+    const frames = () => browser.frames('local').filter((f) => f.type === 'event' && f.event === 'chat.message.append')
+    expect(frames().some((f) => JSON.stringify(f).includes(middle) && !JSON.stringify(f).includes(start))).toBe(true)
+    await page.reload()
+    await expect(page.getByText(start + middle, { exact: true })).toBeVisible()
+    await expect.poll(() => browser.states('local').filter((s) => s === 'ready').length).toBeGreaterThanOrEqual(2)
+    agent.release('before-reload')
+    const full = start + middle + end
+    await expect(page.getByText(full, { exact: true })).toBeVisible()
+    await expect.poll(() => plain.received.some((f) => f.type === 'event' && f.event === 'chat.message' && JSON.stringify(f.data).includes(full))).toBe(true)
+    expect(plain.received.some((f) => f.type === 'event' && f.event === 'chat.message.append')).toBe(false)
+    await expect(page.getByRole('button', { name: 'Stop', exact: true })).toBeHidden()
+    await page.reload()
+    await expect(page.getByText(full, { exact: true })).toBeVisible()
+  } finally {
+    plain.close()
+  }
+})
+
 type SentEvent = { event: string; data: unknown }
 
 async function readEventSource(url: string) {
