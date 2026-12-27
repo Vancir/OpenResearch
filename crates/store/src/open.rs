@@ -1,5 +1,6 @@
 use std::cell::{RefCell, RefMut};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -24,7 +25,14 @@ const MIGRATIONS: EmbeddedMigrations = embed_migrations!("migrations");
 
 static MIGRATED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
+#[derive(PartialEq, Eq)]
+pub struct ReadVersion {
+    connection: u64,
+    changes: (i64, i64),
+}
+
 pub struct Store {
+    connection: u64,
     conn: RefCell<Option<SqliteConnection>>,
     pub(super) data_dir: PathBuf,
     reusable: Option<FileId>,
@@ -33,7 +41,12 @@ pub struct Store {
 impl Drop for Store {
     fn drop(&mut self) {
         if let (Some(file), Some(conn)) = (self.reusable, self.conn.take()) {
-            idle::keep(std::mem::take(&mut self.data_dir), file, conn);
+            idle::keep(
+                std::mem::take(&mut self.data_dir),
+                file,
+                conn,
+                self.connection,
+            );
         }
     }
 }
@@ -216,11 +229,24 @@ impl Store {
     }
 
     pub fn wrap(conn: SqliteConnection, data_dir: PathBuf) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        Self::with_connection(conn, data_dir, NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+
+    fn with_connection(conn: SqliteConnection, data_dir: PathBuf, connection: u64) -> Self {
         Self {
+            connection,
             conn: RefCell::new(Some(conn)),
             data_dir,
             reusable: None,
         }
+    }
+
+    pub fn read_version(&self) -> Result<ReadVersion> {
+        Ok(ReadVersion {
+            connection: self.connection,
+            changes: store_sql::change_counts(&mut self.conn())?,
+        })
     }
 
     pub fn into_conn(self) -> SqliteConnection {
@@ -281,11 +307,10 @@ impl Store {
         if migrated.contains(&dir) {
             drop(migrated);
             let reusable = FileId::of(&db);
-            let conn = match reusable.and_then(|file| idle::take(&dir, file)) {
-                Some(conn) => conn,
-                None => connect(&db)?,
+            let mut store = match reusable.and_then(|file| idle::take(&dir, file)) {
+                Some((conn, id)) => Self::with_connection(conn, dir, id),
+                None => Self::wrap(connect(&db)?, dir),
             };
-            let mut store = Self::wrap(conn, dir);
             store.reusable = reusable;
             return Ok(store);
         }

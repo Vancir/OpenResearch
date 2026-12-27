@@ -73,19 +73,22 @@ test('MCP read pages backward only along the active branch', async ({ orx, proje
   const edited = await turn('Second attempt.', 'Verified result.', original[2]!.id)
   const cursor = edited[4]!.id.slice(0, 12)
   const reader = `/api/chat/sessions/${await create()}`
-  const calls = [undefined, cursor, original[0]!.id, original[3]!.id].map((before, id) => JSON.stringify({
-    jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'read', arguments: { chatId, before, limit: 2 } },
-  }))
-  const output = `${orx.root}/pages.jsonl`
-  agent.script('Read the selected branch.', [
-    { run: `printf '%s\\n' ${calls.map(call => `'${call}'`).join(' ')} | orx mcp > '${output}'` },
-    { say: 'Finished reading.' },
-  ])
-  await orx.api(`${reader}/message`, { text: 'Read the selected branch.' })
-  await expect.poll(() => orx.api(reader)).toMatchObject({ session: { busy: false } })
-  const pages = readFileSync(output, 'utf8').trim().split('\n').map(line => JSON.parse(line))
-  expect(pages).toHaveLength(4)
-  const page = (id: number) => pages.find(reply => reply.id === id).result.content[0].text
+  const read = async (text: string, cursors: (string | undefined)[]) => {
+    const calls = cursors.map((before, id) => JSON.stringify({
+      jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'read', arguments: { chatId, before, limit: 2 } },
+    }))
+    const output = `${orx.root}/pages.jsonl`
+    agent.script(text, [
+      { run: `printf '%s\\n' ${calls.map(call => `'${call}'`).join(' ')} | orx mcp > '${output}'` },
+      { say: 'Finished reading.' },
+    ])
+    await orx.api(`${reader}/message`, { text })
+    await expect.poll(() => orx.api(reader)).toMatchObject({ session: { busy: false } })
+    const pages = readFileSync(output, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+    expect(pages).toHaveLength(cursors.length)
+    return (id: number) => pages.find(reply => reply.id === id).result.content[0].text
+  }
+  const page = await read('Read the selected branch.', [undefined, cursor, original[0]!.id, original[3]!.id, undefined])
   expect(page(0)).toMatch(/Second attempt\.[\s\S]*Verified result\./)
   expect(page(0)).toContain(`"before":"${cursor}","limit":2`)
   expect(page(0)).not.toContain('Discarded result.')
@@ -93,6 +96,13 @@ test('MCP read pages backward only along the active branch', async ({ orx, proje
   expect(page(1)).not.toContain('Older messages')
   expect(page(2)).toContain('has no messages yet')
   expect(page(3)).toContain("The message is not on this chat's active branch.")
+  expect(page(4)).toEqual(page(0))
+  await orx.api(`${chat}/branch`, { leafId: original[3]!.id })
+  const changed = await read('Continue after switching branches.', [cursor, undefined, original[2]!.id])
+  expect(changed(0)).toContain("The message is not on this chat's active branch.")
+  expect(changed(1)).toMatch(/First attempt\.[\s\S]*Discarded result\./)
+  expect(changed(1)).not.toContain('Verified result.')
+  expect(changed(2)).toEqual(page(1))
 })
 
 test('long chat opens at the latest turn, loads older messages on scroll and exports the entire conversation', async ({ page, project, agent, orx }) => {

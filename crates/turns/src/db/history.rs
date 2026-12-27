@@ -228,6 +228,15 @@ pub fn chat_message_in_session(store: &Store, session_id: &str, id: &str) -> Res
     .get_result(&mut *store.conn())?)
 }
 
+pub fn chat_message_location(store: &Store, id: &str) -> Result<Option<(String, String)>> {
+    use super::schema::chat_messages as m;
+    Ok(m::table
+        .find(id)
+        .select((m::id, m::session_id))
+        .first(&mut *store.conn())
+        .optional()?)
+}
+
 pub fn chat_message_ids_with_prefix(store: &Store, hex: &str) -> Result<Vec<String>> {
     use super::schema::chat_messages;
     if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {

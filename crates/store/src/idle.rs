@@ -32,13 +32,14 @@ struct Idle {
     dir: PathBuf,
     file: FileId,
     conn: SqliteConnection,
+    id: u64,
 }
 
 fn idle() -> MutexGuard<'static, Vec<Idle>> {
     IDLE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-pub(super) fn take(dir: &Path, file: FileId) -> Option<SqliteConnection> {
+pub(super) fn take(dir: &Path, file: FileId) -> Option<(SqliteConnection, u64)> {
     let mut idle = idle();
     let replaced: Vec<Idle> = idle
         .extract_if(.., |kept| kept.dir == dir && kept.file != file)
@@ -49,10 +50,10 @@ pub(super) fn take(dir: &Path, file: FileId) -> Option<SqliteConnection> {
         .map(|at| idle.remove(at));
     drop(idle);
     drop(replaced);
-    found.map(|kept| kept.conn)
+    found.map(|kept| (kept.conn, kept.id))
 }
 
-pub(super) fn keep(dir: PathBuf, file: FileId, mut conn: SqliteConnection) {
+pub(super) fn keep(dir: PathBuf, file: FileId, mut conn: SqliteConnection, id: u64) {
     let depth =
         AnsiTransactionManager::transaction_manager_status_mut(&mut conn).transaction_depth();
     if !matches!(depth, Ok(None)) || store_sql::restore_flush(&mut conn).is_err() {
@@ -62,7 +63,12 @@ pub(super) fn keep(dir: PathBuf, file: FileId, mut conn: SqliteConnection) {
     if !is_owner() {
         return;
     }
-    idle.push(Idle { dir, file, conn });
+    idle.push(Idle {
+        dir,
+        file,
+        conn,
+        id,
+    });
     let oldest = (idle.len() > MAX_IDLE).then(|| idle.remove(0));
     drop(idle);
     drop(oldest);

@@ -214,17 +214,25 @@ fn is_ref(text: &str, start: usize, cited: &str) -> bool {
 }
 
 pub fn cited_message(store: &Store, cited: &str) -> Result<Option<StoredChatMessage>> {
+    resolve_ref(store, cited, turns::Turns::message)
+}
+
+fn resolve_ref<T>(
+    store: &Store,
+    cited: &str,
+    lookup: impl Fn(&Store, &str) -> Result<Option<T>>,
+) -> Result<Option<T>> {
     let Some(hex) = cited.strip_prefix("msg_") else {
         return Ok(None);
     };
-    if let Some(message) = turns::Turns::message(store, cited)? {
+    if let Some(message) = lookup(store, cited)? {
         return Ok(Some(message));
     }
     let ids = turns::db::chat_message_ids_with_prefix(store, hex)?;
     let [id] = ids.as_slice() else {
         return Ok(None);
     };
-    turns::Turns::message(store, id)
+    lookup(store, id)
 }
 
 fn quote(message: &StoredChatMessage) -> Result<String> {
@@ -440,11 +448,27 @@ pub fn status(
 
 pub fn transcript(
     store: &Store,
-    session_id: &str,
+    caller: &str,
+    chat_id: Option<&str>,
     limit: usize,
     before: Option<&str>,
 ) -> Result<String> {
     let read = store.begin_read()?;
+    let location = before
+        .map(|cited| {
+            resolve_ref(store, cited, turns::db::chat_message_location)?
+                .ok_or_else(|| anyhow!("Message ref `{cited}` is missing or ambiguous."))
+        })
+        .transpose()?;
+    let (session_id, cursor) = match &location {
+        Some((id, session)) => {
+            if chat_id.is_some_and(|chat| chat != session) {
+                return Err(anyhow!("The message belongs to a different chat."));
+            }
+            (session.as_str(), Some(id.as_str()))
+        }
+        None => (chat_id.unwrap_or(caller), None),
+    };
     let session = store
         .get_chat_session(session_id)?
         .ok_or_else(|| anyhow!("No chat `{session_id}` exists."))?;
@@ -452,7 +476,7 @@ pub fn transcript(
         store,
         session_id,
         session.active_leaf_id.as_deref(),
-        before,
+        cursor,
         limit,
     )?;
     read.commit()?;

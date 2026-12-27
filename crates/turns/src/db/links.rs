@@ -261,24 +261,29 @@ pub fn branch_messages_until(
     })
 }
 
-const BRANCH_PAGE: usize = 256;
+pub(super) const BRANCH_PAGE: usize = 256;
 
-fn walk_branch_until(
+pub(super) fn walk_branch_until(
     conn: &mut SqliteConnection,
     session: &str,
     leaf: &str,
     page_size: usize,
+    seen: &mut HashSet<String>,
     mut visit: impl FnMut(store_sql::ChatAncestor) -> bool,
 ) -> Result<()> {
-    let mut seen = HashSet::new();
     let mut next = Some(leaf.to_owned());
     while let Some(id) = next {
         let page = store_sql::chat_ancestor_page(conn, session, &id, page_size as i64)?;
         next = page.last().and_then(|row| row.parent_id.clone());
         for row in page {
-            if !seen.insert(row.id.clone()) || visit(row) {
+            if seen.contains(&row.id) {
                 return Ok(());
             }
+            let id = row.id.clone();
+            if visit(row) {
+                return Ok(());
+            }
+            seen.insert(id);
         }
     }
     Ok(())
@@ -291,78 +296,20 @@ pub fn branch_metadata_until(
     mut stop: impl FnMut(&str) -> bool,
 ) -> Result<Vec<store_sql::ChatAncestor>> {
     let mut path = Vec::new();
-    walk_branch_until(&mut store.conn(), session, leaf, BRANCH_PAGE, |row| {
-        let done = row.role == "user" && stop(&row.id);
-        path.push(row);
-        done
-    })?;
+    walk_branch_until(
+        &mut store.conn(),
+        session,
+        leaf,
+        BRANCH_PAGE,
+        &mut HashSet::new(),
+        |row| {
+            let done = row.role == "user" && stop(&row.id);
+            path.push(row);
+            done
+        },
+    )?;
     path.reverse();
     Ok(path)
-}
-
-pub fn transcript_page(
-    store: &Store,
-    session: &str,
-    leaf: Option<&str>,
-    mut before: Option<&str>,
-    limit: usize,
-) -> Result<(Vec<super::StoredChatMessage>, bool)> {
-    use super::schema::chat_messages as m;
-    let page_size = if before.is_none() {
-        limit.saturating_add(1).min(BRANCH_PAGE)
-    } else {
-        BRANCH_PAGE
-    };
-    let mut page = Vec::new();
-    let mut older = false;
-    let mut select = |row: store_sql::ChatAncestor| {
-        if let Some(cursor) = before {
-            if row.id == cursor {
-                before = None;
-            }
-            return false;
-        }
-        if page.len() == limit {
-            older = true;
-            return true;
-        }
-        if matches!(row.role.as_str(), "user" | "assistant") {
-            page.push(row);
-        } else {
-            older = true;
-        }
-        false
-    };
-    let mut found = false;
-    if let Some(leaf) = leaf {
-        walk_branch_until(&mut store.conn(), session, leaf, page_size, |row| {
-            found = true;
-            select(row)
-        })?;
-    }
-    if !found {
-        let rows = m::table
-            .filter(m::session_id.eq(session))
-            .order((m::created_at.desc(), store_sql::rowid(m::table).desc()))
-            .select((m::id, m::role))
-            .load::<(String, String)>(&mut *store.conn())?;
-        for (id, role) in rows {
-            if select(store_sql::ChatAncestor {
-                id,
-                role,
-                parent_id: None,
-            }) {
-                break;
-            }
-        }
-    }
-    if before.is_some() {
-        return Err(system::error::anyhow!(
-            "The message is not on this chat's active branch."
-        ));
-    }
-    page.reverse();
-    Ok((load_branch_messages(store, session, &page)?, older))
 }
 
 pub fn load_branch_messages(
