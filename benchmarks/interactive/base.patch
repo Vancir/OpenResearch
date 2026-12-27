@@ -1,0 +1,320 @@
+diff --git a/crates/chats/src/forks.rs b/crates/chats/src/forks.rs
+index 3f9d11d4..afaec030 100644
+--- a/crates/chats/src/forks.rs
++++ b/crates/chats/src/forks.rs
+@@ -273,2 +273 @@ impl Chats {
+-        let messages = turns::Turns::messages(&store, &parent.id)?;
+-        let mut session = side_chat_session(&parent, &messages);
++        let mut session = side_chat_session(&store, &parent)?;
+@@ -360 +359,2 @@ pub fn active_path<'a>(
+-    let Some(mut current) = leaf.and_then(|id| messages.iter().find(|m| m.id == id)) else {
++    let mut earlier = messages.iter().rev();
++    let Some(mut current) = leaf.and_then(|id| earlier.find(|m| m.id == id)) else {
+@@ -363,0 +364 @@ pub fn active_path<'a>(
++    let mut index = None;
+@@ -365 +366,12 @@ pub fn active_path<'a>(
+-        let Some(found) = messages.iter().find(|m| m.id == parent) else {
++        let found = earlier.find(|m| m.id == parent).or_else(|| {
++            let by_id = index.get_or_insert_with(|| {
++                let mut rows: std::collections::HashMap<_, _> =
++                    messages.iter().map(|m| (m.id.as_str(), m)).collect();
++                for row in &path {
++                    rows.remove(row.id.as_str());
++                }
++                rows
++            });
++            by_id.remove(parent)
++        });
++        let Some(found) = found else {
+@@ -433,12 +445,9 @@ pub fn effective_bootstrap_context(
+-pub fn side_chat_session(
+-    parent: &StoredChatSession,
+-    messages: &[StoredChatMessage],
+-) -> StoredChatSession {
+-    let leaf = parent
+-        .active_leaf_id
+-        .as_ref()
+-        .filter(|id| messages.iter().any(|m| &m.id == *id));
+-    let bootstrap_context = if leaf.is_none() && !messages.is_empty() {
+-        side_chat_context(&parent.id, messages.iter())
+-    } else {
+-        None
++fn side_chat_session(store: &Store, parent: &StoredChatSession) -> Result<StoredChatSession> {
++    let (leaf, bootstrap_context) = match &parent.active_leaf_id {
++        Some(id) if turns::db::chat_message_in_session(store, &parent.id, id)? => {
++            (Some(id.clone()), None)
++        }
++        _ => {
++            let messages = turns::Turns::messages(store, &parent.id)?;
++            (None, side_chat_context(&parent.id, &messages))
++        }
+@@ -447 +456 @@ pub fn side_chat_session(
+-    StoredChatSession {
++    Ok(StoredChatSession {
+@@ -472 +481 @@ pub fn side_chat_session(
+-        side_parent_leaf_id: leaf.cloned(),
++        side_parent_leaf_id: leaf,
+@@ -475 +484 @@ pub fn side_chat_session(
+-    }
++    })
+diff --git a/crates/turns/src/db/history.rs b/crates/turns/src/db/history.rs
+index 4c730750..db73ce32 100644
+--- a/crates/turns/src/db/history.rs
++++ b/crates/turns/src/db/history.rs
+@@ -82,0 +83 @@ pub fn message_window(
++        let window = &path[start..end];
+@@ -85,2 +86,17 @@ pub fn message_window(
+-        let compact = compact && from.is_none() && before.is_none() && path.len() <= PAGE;
+-        if start > 0 || compact {
++        let selected = if compact
++            && (window.len() < end - start || before.is_some() && path.len() < rows.len())
++        {
++            let versions: std::collections::HashSet<_> =
++                window.iter().map(|&i| (&rows[i].1, &rows[i].2)).collect();
++            let indices: Vec<_> = rows
++                .iter()
++                .enumerate()
++                .filter_map(|(i, (_, parent, role))| {
++                    versions.contains(&(parent, role)).then_some(i)
++                })
++                .collect();
++            (!indices.iter().copied().eq(start..end)).then_some(indices)
++        } else {
++            None
++        };
++        if start > 0 || selected.is_some() {
+@@ -95 +111,4 @@ pub fn message_window(
+-                }) && (compact || rows[..start].iter().any(|row| row.0 == *id))
++                }) && selected.as_ref().map_or_else(
++                    || rows[..start].iter().any(|row| row.0 == *id),
++                    |indices| !indices.iter().any(|&i| rows[i].0 == *id),
++                )
+@@ -100,13 +119,9 @@ pub fn message_window(
+-        if compact {
+-            let active: std::collections::HashSet<_> =
+-                path.iter().map(|&i| rows[i].0.as_str()).collect();
+-            let selected: Vec<_> = rows
+-                .iter()
+-                .filter_map(|(id, parent, role)| {
+-                    let sibling =
+-                        role == "user" && parent.as_deref().is_none_or(|p| active.contains(p));
+-                    (active.contains(id.as_str()) || sibling).then_some(id)
+-                })
+-                .collect();
+-            if selected.len() >= rows.len() || selected.len() > PAGE * 2 {
+-                return full(conn);
++        let messages = if let Some(indices) = &selected {
++            let mut messages = Vec::with_capacity(indices.len());
++            for chunk in indices.chunks(PAGE * 2) {
++                messages.extend(
++                    ordered
++                        .filter(m::id.eq_any(chunk.iter().map(|&i| &rows[i].0)))
++                        .select(super::StoredChatMessage::as_select())
++                        .load::<super::StoredChatMessage>(conn)?,
++                );
+@@ -114,16 +129,8 @@ pub fn message_window(
+-            return Ok(MessageWindow {
+-                messages: ordered
+-                    .filter(m::id.eq_any(selected))
+-                    .select(super::StoredChatMessage::as_select())
+-                    .load(conn)?,
+-                active_leaf_id: leaf,
+-                has_earlier: false,
+-                branch_only: true,
+-                page_before: None,
+-            });
+-        }
+-        let messages = ordered
+-            .offset(start as i64)
+-            .limit((end - start) as i64)
+-            .select(super::StoredChatMessage::as_select())
+-            .load(conn)?;
++            messages
++        } else {
++            ordered
++                .offset(start as i64)
++                .limit((end - start) as i64)
++                .select(super::StoredChatMessage::as_select())
++                .load(conn)?
++        };
+@@ -134 +141 @@ pub fn message_window(
+-            branch_only: false,
++            branch_only: selected.is_some(),
+@@ -212,0 +220,8 @@ pub fn has_chat_messages(store: &Store, session_id: &str) -> Result<bool> {
++    .get_result(&mut *store.conn())?)
++}
++
++pub fn chat_message_in_session(store: &Store, session_id: &str, id: &str) -> Result<bool> {
++    use super::schema::chat_messages as m;
++    Ok(diesel::select(diesel::dsl::exists(
++        m::table.find(id).filter(m::session_id.eq(session_id)),
++    ))
+diff --git a/e2e/tests/chat-history.spec.ts b/e2e/tests/chat-history.spec.ts
+index 8e245d37..9c8a3223 100644
+--- a/e2e/tests/chat-history.spec.ts
++++ b/e2e/tests/chat-history.spec.ts
+@@ -5,0 +6,23 @@ type History = { messages: { id: string; role: string; parentId: string | null }
++test('a side chat uses the parent history from when it was opened', async ({ page, project, agent, orx }) => {
++  await project.open(page)
++  agent.script('Choose a baseline.', [{ say: 'Use the amber model.' }])
++  await send(page, 'Choose a baseline.')
++  await expect(page.getByText('Use the amber model.')).toBeVisible()
++  await expect(page.getByRole('button', { name: 'Stop', exact: true })).toBeHidden()
++  const chat = `/api/chat/sessions/${/\/tasks\/([^/?#]+)/.exec(page.url())![1]!}`
++  const { session } = await orx.api<{ session: { id: string } }>(`${chat}/side`, {})
++  agent.script('Change the baseline.', [{ say: 'Use the cobalt model.' }])
++  await send(page, 'Change the baseline.')
++  await expect(page.getByText('Use the cobalt model.')).toBeVisible()
++  const side = `/api/chat/sessions/${session.id}`
++  agent.script('Which baseline did I choose?', [{ say: 'The original one.' }])
++  await orx.api(`${side}/message`, { text: 'Which baseline did I choose?' })
++  await expect.poll(() => orx.api(`${side}/messages`)).toMatchObject({
++    messages: [{ role: 'user' }, { role: 'assistant', parts: expect.arrayContaining([expect.objectContaining({ text: 'The original one.' })]) }],
++  })
++  const prompt = readFileSync(orx.agentLog, 'utf8').split('\n').find((line) =>
++    line.includes('session/prompt') && line.includes('<orx-side-chat-context>') && line.includes('Which baseline did I choose?'))
++  expect(prompt).toContain('Use the amber model.')
++  expect(prompt).not.toContain('Use the cobalt model.')
++})
++
+@@ -166,0 +190,20 @@ test('a branch from older messages restores its ancestors in a window showing on
++
++  for (let i = 0; i < 61; i++) await orx.api(`${chat}/shell`, { command: `echo revised-${i}` })
++  const boundary = await orx.api<History>(`${chat}/history?compact=true`)
++  expect(boundary.branchOnly).toBe(true)
++  expect(boundary.hasEarlier).toBeFalsy()
++  expect(boundary.messages).toHaveLength(66)
++  expect(boundary.messages.slice(0, 5)).toEqual(short.messages)
++  for (let i = 61; i < 64; i++) await orx.api(`${chat}/shell`, { command: `echo revised-${i}` })
++  await page.reload()
++  await expect(feed.getByText('revised-63', { exact: true })).toBeVisible()
++  await expect(older).toBeEnabled()
++  const earlier = page.waitForResponse((response) => new URL(response.url()).searchParams.has('before'))
++  await page.locator('.chat-thread').evaluate((el) => { el.scrollTop = 0 })
++  expect((await (await earlier).json()).messages).toEqual(short.messages)
++  await expect(older).toHaveCount(0)
++  await page.locator('.chat-thread').evaluate((el) => { el.scrollTop = 0 })
++  await expect(feed.getByText('Alternative started.')).toBeVisible()
++  await feed.getByRole('button', { name: 'Previous version' }).click()
++  await expect(feed.getByText('original-64', { exact: true })).toBeVisible()
++  expect(fullReads).toEqual([])
+diff --git a/e2e/tests/file-links.spec.ts b/e2e/tests/file-links.spec.ts
+index a4f8be88..33723be8 100644
+--- a/e2e/tests/file-links.spec.ts
++++ b/e2e/tests/file-links.spec.ts
+@@ -73,0 +74,48 @@ test('find in an open file follows matches and returns focus to the file', async
++test('wide CSV previews keep columns aligned and searchable outside the visible range', async ({ page, project, agent }) => {
++  const columns = Array.from({ length: 96 }, (_, index) => index + 1)
++  const csv = [columns.map(i => `field${i}`), columns.map(i => 2000 + i), columns.map(i => 1000 + i)].join('\n')
++  agent.script('Show measurements.', [
++    { run: `printf '%s\\n' '${csv}' > wide.csv` },
++    { say: 'Open <file path="wide.csv" />.' },
++  ])
++  await project.open(page)
++  await send(page, 'Show measurements.')
++  await page.getByRole('button', { name: /wide\.csv/ }).click()
++  const table = page.getByRole('table', { name: 'wide.csv' })
++  const first = table.getByRole('cell', { name: '2001' })
++  const last = table.getByRole('cell', { name: '2096' })
++  await expect(table).toHaveAttribute('aria-colcount', '97')
++  await expect(first).toBeInViewport()
++  await expect(last).toHaveCount(0)
++  const bounds = await first.boundingBox()
++  if (!bounds) throw new Error('Expected the first cell to be visible')
++  const headerBox = await table.getByRole('columnheader', { name: 'field1', exact: true }).boundingBox()
++  if (!headerBox) throw new Error('Expected the first column header to be visible')
++  const x = headerBox.x + headerBox.width - 3
++  const y = headerBox.y + headerBox.height / 2
++  await page.mouse.move(x, y)
++  await page.mouse.down()
++  await page.mouse.move(x + 48, y, { steps: 4 })
++  await page.mouse.up()
++  await expect.poll(async () => (await first.boundingBox())?.width).toBeGreaterThan(bounds.width + 30)
++  const second = table.getByRole('cell', { name: '2002' })
++  const secondHeader = table.getByRole('columnheader', { name: 'field2', exact: true })
++  await expect.poll(async () => (await second.boundingBox())?.x).toBe((await secondHeader.boundingBox())?.x)
++  const header = table.getByRole('columnheader', { name: 'field96' })
++  const button = header.getByRole('button')
++  await table.getByRole('button', { name: 'field95' }).focus()
++  await page.keyboard.press('Tab')
++  await expect(button).toBeFocused()
++  await expect(last).toBeInViewport()
++  await expect(last).toHaveAttribute('aria-colindex', '97')
++  await expect(first).toHaveCount(0)
++  await page.keyboard.press('Enter')
++  await expect(header).toHaveAttribute('aria-sort', 'ascending')
++  await expect(table.getByRole('row').nth(1).getByRole('cell', { name: '1096' })).toBeInViewport()
++  await page.getByRole('textbox', { name: 'Filter rows' }).fill('2001')
++  await expect(table).toHaveAttribute('aria-rowcount', '2')
++  await expect(last).toBeInViewport()
++  await table.getByRole('button', { name: 'field1', exact: true }).focus()
++  await expect(first).toBeInViewport()
++})
++
+diff --git a/ui/src/components/CsvTable.tsx b/ui/src/components/CsvTable.tsx
+index c1938c86..74437013 100644
+--- a/ui/src/components/CsvTable.tsx
++++ b/ui/src/components/CsvTable.tsx
+@@ -17 +17 @@ import { ArrowDown, ArrowUp, Search } from "lucide-react";
+-import { useDeferredValue, useLayoutEffect, useMemo, useRef, useState } from "react";
++import { useCallback, useDeferredValue, useLayoutEffect, useMemo, useRef, useState } from "react";
+@@ -122 +122 @@ export function CsvTable({
+-    getItemKey: (index) => rows[index].id,
++    getItemKey: useCallback((index: number) => rows[index].id, [rows]),
+@@ -127,0 +128,12 @@ export function CsvTable({
++  const horizontal = useVirtualizer({
++    useFlushSync: false,
++    horizontal: true,
++    count: leafColumns.length,
++    getScrollElement: () => scrollRef.current,
++    estimateSize: (index) => leafColumns[index].getSize(),
++    paddingStart: gutterWidth,
++    initialOffset: initialScroll.current?.left,
++    overscan: 4,
++  });
++  useLayoutEffect(() => horizontal.measure(), [horizontal, columns, table.state.columnSizing]);
++  const visibleColumns = horizontal.getVirtualItems();
+@@ -193 +205 @@ export function CsvTable({
+-          aria-colcount={columns.length}
++          aria-colcount={columns.length + 1}
+@@ -247 +259 @@ export function CsvTable({
+-                  <div role="rowheader" className="sticky left-0 z-[1] shrink-0 bg-background border-e border-border-variant pe-2 text-end text-xs leading-7 text-muted tabular-nums select-none" style={{ width: gutterWidth }}>
++                  <div role="rowheader" aria-colindex={1} className="sticky left-0 z-[1] shrink-0 bg-background border-e border-border-variant pe-2 text-end text-xs leading-7 text-muted tabular-nums select-none" style={{ width: gutterWidth }}>
+@@ -250,2 +262,2 @@ export function CsvTable({
+-                  {leafColumns.map((column) => {
+-                    const value = row.original[Number(column.id)] ?? "";
++                  {visibleColumns.map(({ index, start, size }) => {
++                    const value = row.original[index] ?? "";
+@@ -254 +266 @@ export function CsvTable({
+-                        key={column.id}
++                        key={index}
+@@ -255,0 +268 @@ export function CsvTable({
++                        aria-colindex={index + 2}
+@@ -257,2 +270,2 @@ export function CsvTable({
+-                        className={`shrink-0 truncate px-3 leading-7 ${numeric[Number(column.id)] ? "text-end tabular-nums" : ""}`}
+-                        style={{ width: column.getSize() }}
++                        className={`absolute truncate px-3 leading-7 ${numeric[index] ? "text-end tabular-nums" : ""}`}
++                        style={{ left: start, width: size }}
+diff --git a/ui/src/queries/chat.ts b/ui/src/queries/chat.ts
+index c95c677b..c23e52eb 100644
+--- a/ui/src/queries/chat.ts
++++ b/ui/src/queries/chat.ts
+@@ -93 +93 @@ export function createChatQueries(
+-            const page = await api.getChatMessages(sessionId, signal, earlier);
++            const page = await api.getChatMessages(sessionId, signal, { ...earlier, compact: true });
+@@ -97 +97,6 @@ export function createChatQueries(
+-            return { ...latest, hasEarlier: page.hasEarlier, messages: [...page.messages.filter((row) => !known.has(row.id)), ...latest.messages] };
++            return {
++              ...latest,
++              hasEarlier: page.hasEarlier,
++              branchOnly: latest.branchOnly || page.branchOnly,
++              messages: [...page.messages.filter((row) => !known.has(row.id)), ...latest.messages],
++            };
+@@ -102 +107 @@ export function createChatQueries(
+-          if (request === "branch" || !before || before.branchOnly) {
++          if (request === "branch" || !before || before.needsBranch) {
+@@ -104,0 +110,4 @@ export function createChatQueries(
++          if (before.branchOnly) {
++            const first = activePath(before.messages, before.activeLeafId).at(0);
++            return api.getChatMessages(sessionId, signal, { from: first?.id, compact: true });
++          }
