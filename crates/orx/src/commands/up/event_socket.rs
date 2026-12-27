@@ -44,11 +44,11 @@ pub(super) async fn events(State(state): State<Server>, ws: WebSocketUpgrade) ->
         ws,
         std::future::pending(),
         Some(workspaces),
-        move |id, machine, append, frames| {
+        move |id, machine, prefixes, frames| {
             let state = state.clone();
             tokio::spawn(async move {
                 if machine == LOCAL {
-                    return local(state, id, append, frames).await;
+                    return local(state, id, prefixes, frames).await;
                 }
                 match state.remote_sessions.session(&machine).await {
                     Ok(session) => tokio::select! {
@@ -167,10 +167,10 @@ async fn serve(
                 Ok(ClientFrame::Subscribe {
                     id,
                     machine,
-                    append,
+                    prefixes,
                 }) => match tasks.entry(id) {
                     Entry::Vacant(entry) => {
-                        entry.insert(Task(subscribe(id, machine, append, frames.clone())));
+                        entry.insert(Task(subscribe(id, machine, prefixes, frames.clone())));
                     }
                     Entry::Occupied(_) => {
                         eprintln!("orx up: ignored a second event subscription {id} on one socket")
@@ -287,32 +287,38 @@ struct Prefix {
     text: String,
 }
 
-fn incremental(event: &UiEvent, previous: &mut Option<Prefix>) -> Option<TaggedEvent> {
+fn incremental(event: &UiEvent, recent: &mut Vec<Prefix>) -> Option<TaggedEvent> {
     let UiEvent::ChatMessage {
         session_id,
         message,
     } = event
     else {
         if matches!(event, UiEvent::ResyncRequired {}) {
-            *previous = None;
+            recent.clear();
         }
         return event_stream::tagged(event);
     };
-    let prior = previous.take();
+    let prior = recent
+        .iter()
+        .position(|p| p.session == *session_id)
+        .map(|index| recent.remove(index));
     let [part] = message.parts.as_slice() else {
         return event_stream::tagged(event);
     };
-    let Some(text) = part.text.as_deref().filter(|text| {
-        message.role == "assistant" && part.kind == "text" && text.len() <= 1024 * 1024
-    }) else {
+    let Some(text) = part
+        .text
+        .as_deref()
+        .filter(|_| message.role == "assistant" && part.kind == "text")
+    else {
         return event_stream::tagged(event);
     };
-    let (tagged, full) = match prior.filter(|p| {
-        p.session == *session_id
-            && p.message == message.id
-            && p.part == part.id
-            && text.starts_with(&p.text)
-    }) {
+    const BUDGET: usize = 1024 * 1024;
+    if text.len() > BUDGET {
+        return event_stream::tagged(event);
+    }
+    let (tagged, full) = match prior
+        .filter(|p| p.message == message.id && p.part == part.id && text.starts_with(&p.text))
+    {
         Some(p) => {
             let mut delta = message.clone();
             let full = delta.parts[0]
@@ -328,7 +334,12 @@ fn incremental(event: &UiEvent, previous: &mut Option<Prefix>) -> Option<TaggedE
         None => (event_stream::tagged(event)?, text.to_owned()),
     };
     if message.completed_at.is_none() {
-        *previous = Some(Prefix {
+        while recent.len() >= 8
+            || recent.iter().map(|p| p.text.len()).sum::<usize>() + full.len() > BUDGET
+        {
+            recent.remove(0);
+        }
+        recent.push(Prefix {
             session: session_id.clone(),
             message: message.id.clone(),
             part: part.id.clone(),
@@ -338,13 +349,13 @@ fn incremental(event: &UiEvent, previous: &mut Option<Prefix>) -> Option<TaggedE
     Some(tagged)
 }
 
-async fn local(state: Server, id: u64, append: bool, frames: Frames) -> Relayed {
-    let mut previous = None;
+async fn local(state: Server, id: u64, prefixes: bool, frames: Frames) -> Relayed {
+    let mut recent = Vec::new();
     let mut events = event_stream::subscribe(&state);
     frames.send(ServerFrame::Ready { id }).await?;
     while let Some(event) = events.recv().await {
-        let tagged = if append {
-            incremental(&event, &mut previous)
+        let tagged = if prefixes {
+            incremental(&event, &mut recent)
         } else {
             event_stream::tagged(&event)
         };

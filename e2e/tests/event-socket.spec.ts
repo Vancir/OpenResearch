@@ -274,6 +274,30 @@ test('local text appends survive reload and plain subscribers still receive full
   }
 })
 
+test('local text prefixes survive interleaved replies in other chats', async ({ page, project, orx, agent }) => {
+  const browser = watchWindow(page)
+  const { session } = await orx.api<{ session: { id: string } }>('/api/chat/sessions', { projectId: project.id })
+  const rival = '/api/chat/sessions/' + session.id
+  agent.script('Start the first text.', [{ say: '第一条 🌱' }, { hold: 'first-text' }, { say: ' 完成甲' }])
+  agent.script('Start the second text.', [{ say: '第二条 🌿' }, { hold: 'second-text' }, { say: ' 完成乙' }])
+  await page.goto(orx.url + '/projects/' + project.id + '/tasks/new')
+  await send(page, 'Start the first text.')
+  await agent.reached('first-text')
+  await expect(page.getByText('第一条 🌱', { exact: true })).toBeVisible()
+  await orx.api(rival + '/message', { text: 'Start the second text.' })
+  await agent.reached('second-text')
+  const heard = (event: string, text: string) => browser.frames('local').some((f) =>
+    f.type === 'event' && f.event === event && JSON.stringify(f.data).includes(text))
+  await expect.poll(() => heard('chat.message', '第二条 🌿')).toBe(true)
+  agent.release('first-text')
+  await expect(page.getByText('第一条 🌱 完成甲', { exact: true })).toBeVisible()
+  expect(heard('chat.message.append', ' 完成甲')).toBe(true)
+  agent.release('second-text')
+  await expect.poll(() => heard('chat.message.append', ' 完成乙')).toBe(true)
+  await page.goto(orx.url + '/projects/' + project.id + '/tasks/' + session.id)
+  await expect(page.getByText('第二条 🌿 完成乙', { exact: true })).toBeVisible()
+})
+
 type SentEvent = { event: string; data: unknown }
 
 async function readEventSource(url: string) {

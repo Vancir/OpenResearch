@@ -28,7 +28,7 @@ interface Answer {
 
 const feeds = new Map<EventFeed, () => void>();
 const subscriptions = new Map<number, EventFeed>();
-const prefixes = new Map<number, { session: string; message: string; part: string; text: string }>();
+const prefixes = new Map<number, { session: string; message: string; part: string; text: string; bytes: number }[]>();
 const answers = new Map<number, Answer>();
 let lastId = 0;
 let socket: WebSocket | null = null;
@@ -143,7 +143,7 @@ function connect() {
 
   attempt.onopen = () => {
     send({ type: "hello" });
-    if (startup) send({ type: "subscribe", id: startup.id, machine: "local", append: true });
+    if (startup) send({ type: "subscribe", id: startup.id, machine: "local", prefixes: true });
     if (!usesSources) for (const feed of feeds.keys()) subscribe(feed);
   };
 
@@ -217,16 +217,26 @@ function send(frame: ClientFrame) {
 
 function restoreMessage(frame: Extract<ServerFrame, { type: "event" }>) {
   const { message, sessionId } = frame.data as UiEventMap["chat.message"];
-  const previous = prefixes.get(frame.id);
-  prefixes.delete(frame.id);
+  const recent = prefixes.get(frame.id) ?? [];
+  const index = recent.findIndex((p) => p.session === sessionId);
+  const previous = index < 0 ? undefined : recent.splice(index, 1)[0];
   const part = message.parts.at(0);
-  if (frame.event === "chat.message.append") {
-    if (!previous || previous.session !== sessionId || previous.message !== message.id || previous.part !== part?.id || part.text == null) return false;
-    part.text = previous.text + part.text;
+  const append = frame.event === "chat.message.append";
+  if (message.role !== "assistant" || message.parts.length !== 1 || part?.type !== "text" || part.text == null) return !append;
+  const incoming = part.text;
+  let priorBytes = 0;
+  if (append) {
+    if (!previous || previous.message !== message.id || previous.part !== part.id) return false;
+    priorBytes = previous.bytes;
+    part.text = previous.text + incoming;
     frame.event = "chat.message";
   }
-  if (message.role === "assistant" && message.completedAt == null && message.parts.length === 1 && part?.type === "text" && part.text != null && part.text.length <= 1024 * 1024) {
-    prefixes.set(frame.id, { session: sessionId, message: message.id, part: part.id, text: part.text });
+  if (message.completedAt == null && incoming.length <= 1024 * 1024) {
+    const bytes = priorBytes + new TextEncoder().encode(incoming).byteLength;
+    if (bytes > 1024 * 1024) return true;
+    recent.push({ session: sessionId, message: message.id, part: part.id, text: part.text, bytes });
+    while (recent.length > 8 || recent.reduce((sum, p) => sum + p.bytes, 0) > 1024 * 1024) recent.shift();
+    prefixes.set(frame.id, recent);
   }
   return true;
 }
@@ -240,7 +250,7 @@ function subscribe(feed: EventFeed) {
     if (subscriptions.delete(id)) send({ type: "unsubscribe", id });
   });
   if (!pending) {
-    send({ type: "subscribe", id, machine: feed.machine, append: feed.machine === "local" });
+    send({ type: "subscribe", id, machine: feed.machine, prefixes: feed.machine === "local" });
     return;
   }
   startup = undefined;

@@ -13,7 +13,7 @@ pub enum ClientFrame {
         id: u64,
         machine: String,
         #[serde(default)]
-        append: bool,
+        prefixes: bool,
     },
     Request {
         id: u64,
