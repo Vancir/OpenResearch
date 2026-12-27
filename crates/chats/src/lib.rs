@@ -82,7 +82,6 @@ use crate::db::StoredQueuedChatMessage;
 use crate::handoff::rebase_prepared_attachment_paths;
 use crate::queue::{new_queued_id, send_live_steer, switches_to_limited_model, QueuedMessage};
 use crate::settings::{resolve_permission_change, resolve_plan_change, stamp_turn_revisions};
-use crate::shell::{pending_shell_exchanges, shell_context};
 use agents::contract::{DeliveryState, EndReason};
 use agents::transcript::with_selected_chat_context;
 use agents::transcript::{
@@ -2507,10 +2506,7 @@ impl Chats {
             })
         };
 
-        let shell_context = shell_context(&pending_shell_exchanges(
-            &store,
-            session.active_leaf_id.as_deref(),
-        )?);
+        let pending = shell::pending_input(&store, session.active_leaf_id.as_deref())?;
         let mut worktree = existing_worktree(owners, &store, &project, &session.id)?;
         if prepared_input.is_none() && orx.is_empty() {
             for message in &messages {
@@ -2553,7 +2549,7 @@ impl Chats {
             with_turn_context(
                 session.goal.as_deref(),
                 (self.demo_turn_context)(&project.id),
-                shell_context.as_deref(),
+                pending.shell.as_deref(),
                 expanded,
             )
         });
@@ -2624,7 +2620,13 @@ impl Chats {
             .delegation(session_id)
             .ok()
             .and_then(|delegation| delegation.parent);
-        let prepared = handoff::prepare_context(owners, &store, &session, &turn);
+        let workspace = match worktree {
+            Some(root) if pending.switched => {
+                handoff::collect_workspace(root, session.created_at).await?
+            }
+            _ => None,
+        };
+        let prepared = handoff::prepare_context(owners, &store, &session, &turn, workspace);
         let Some(launching) = self
             .turns
             .admit(session_id)

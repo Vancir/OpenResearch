@@ -415,6 +415,15 @@ fn context_history(
 
 type Workspace = Option<(std::path::PathBuf, String)>;
 
+pub async fn collect_workspace(root: std::path::PathBuf, created_at: i64) -> Result<Workspace> {
+    let workspace = tokio::task::spawn_blocking(move || {
+        let text = worktree_state(&root, created_at);
+        (root, text)
+    })
+    .await?;
+    Ok(Some(workspace))
+}
+
 fn worktree_state(root: &std::path::Path, created_at: i64) -> String {
     let mut state = String::new();
     let cwd = projects::git::Repo::open(root);
@@ -626,8 +635,8 @@ pub fn prepare_context(
     store: &Store,
     session: &StoredChatSession,
     turn: &StoredChatTurn,
+    mut workspace: Workspace,
 ) -> Result<PreparedContext> {
-    let mut workspace = None;
     let read = store.begin_read()?;
     let version = store.read_version()?;
     let text = turn_context(&mut workspace, owners, store, session, turn)?;
