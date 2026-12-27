@@ -336,18 +336,6 @@ pub async fn open_session(
     })
 }
 
-async fn inspect_command(client: &Arc<Client>) -> Result<bool> {
-    static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
-    let permit = SLOTS.acquire().await?;
-    let client = client.clone();
-    tokio::task::spawn_blocking(move || {
-        let _permit = permit;
-        client.running_a_command()
-    })
-    .await
-    .map_err(|error| anyhow!("ACP command check failed: {error}"))
-}
-
 pub async fn prompt_session(ctx: &mut Turn<'_>, session: &OpenSession) -> Result<Vec<Value>> {
     enum Waited {
         Prompt(u64, Result<Value>),
@@ -585,7 +573,7 @@ pub async fn prompt_session(ctx: &mut Turn<'_>, session: &OpenSession) -> Result
                     if client.awaiting_permission() || tools.command_running() {
                         deadline = tokio::time::Instant::now() + agents_shared::TURN_WATCHDOG;
                     } else if checks.is_empty() && (!active || tokio::time::Instant::now() >= deadline) {
-                        checks.push(inspect_command(client));
+                        checks.push(client.inspect_command());
                     }
                 }
                 Waited::Command(result) => {

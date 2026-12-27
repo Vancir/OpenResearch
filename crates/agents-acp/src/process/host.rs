@@ -237,39 +237,64 @@ impl Host {
         let slots: Vec<_> = self.clients.lock().unwrap().values().cloned().collect();
         let mut idle = Vec::new();
         for slot in slots {
-            if let Ok(saved) = slot.try_lock() {
-                if let Some(client) = saved.as_ref() {
-                    let since = *client.idle_since.lock().unwrap();
-                    if let Some(since) = since {
-                        let age = now.saturating_duration_since(since);
-                        if (policy.max_idle.is_some() || age >= policy.idle_timeout)
-                            && !client.running_a_command()
-                        {
-                            idle.push((slot.clone(), age));
-                        }
-                    }
-                }
+            let Ok(saved) = slot.try_lock() else { continue };
+            let Some(client) = saved.as_ref() else {
+                continue;
+            };
+            let Some(since) = *client.idle_since.lock().unwrap() else {
+                continue;
+            };
+            if policy.max_idle.is_some()
+                || now.saturating_duration_since(since) >= policy.idle_timeout
+            {
+                idle.push((slot.clone(), client.clone(), since));
             }
         }
-        let picked = agents_shared::lifecycle::pick_idle(
-            policy,
-            &idle.iter().map(|(_, age)| *age).collect::<Vec<_>>(),
-        );
-        for (index, (slot, _)) in idle.into_iter().enumerate() {
-            if !picked.iter().any(|(picked, _)| *picked == index) {
+        if idle.is_empty() {
+            return;
+        }
+        let idle = match tokio::task::spawn_blocking(move || {
+            let scan = system::process::CommandScan::default();
+            idle.retain(|(_, client, _)| !client.running_in(&scan));
+            idle
+        })
+        .await
+        {
+            Ok(idle) => idle,
+            Err(error) => {
+                eprintln!("orx up: ACP idle scan failed: {error}");
+                return;
+            }
+        };
+        let ages = idle
+            .iter()
+            .map(|(_, _, since)| now.saturating_duration_since(*since))
+            .collect::<Vec<_>>();
+        for (index, _) in agents_shared::lifecycle::pick_idle(policy, &ages) {
+            let (slot, client, since) = &idle[index];
+            if *client.idle_since.lock().unwrap() != Some(*since) || client.awaiting_permission() {
                 continue;
             }
-            if let Ok(mut saved) = slot.try_lock() {
-                let idle = saved.as_ref().is_some_and(|client| {
-                    client.idle_since.lock().unwrap().is_some()
-                        && !client.awaiting_permission()
-                        && !client.running_a_command()
-                });
-                if idle {
-                    if let Some(client) = saved.take() {
-                        client.end(Stop::Shutdown(true)).await;
-                    }
+            match client.inspect_command().await {
+                Ok(false) => {}
+                Ok(true) => continue,
+                Err(error) => {
+                    eprintln!("orx up: {error}");
+                    continue;
                 }
+            }
+            let Ok(mut saved) = slot.try_lock() else {
+                continue;
+            };
+            if saved
+                .as_ref()
+                .is_some_and(|current| Arc::ptr_eq(current, client))
+                && *client.idle_since.lock().unwrap() == Some(*since)
+                && !client.awaiting_permission()
+                && !client.delegated.running_a_terminal()
+            {
+                saved.take();
+                client.end(Stop::Shutdown(true)).await;
             }
         }
     }

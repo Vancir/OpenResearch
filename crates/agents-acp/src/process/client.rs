@@ -283,8 +283,23 @@ impl Client {
     /// A tool call the agent reports running proves nothing once its turn ends
     /// (agy never closes an async one), so this asks the processes instead.
     pub fn running_a_command(&self) -> bool {
-        self.delegated.running_a_terminal()
-            || system::process::runs_a_detached_command(self.wire.keeper.pid())
+        self.running_in(&system::process::CommandScan::default())
+    }
+
+    pub(super) fn running_in(&self, scan: &system::process::CommandScan) -> bool {
+        self.delegated.running_a_terminal() || scan.runs_a_detached_command(self.wire.keeper.pid())
+    }
+
+    pub(crate) async fn inspect_command(self: &Arc<Self>) -> Result<bool> {
+        static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+        let permit = SLOTS.acquire().await?;
+        let client = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            client.running_a_command()
+        })
+        .await
+        .map_err(|error| anyhow!("ACP command check failed: {error}"))
     }
 
     pub fn background_tasks(&self) -> Vec<(String, String, i64)> {
