@@ -1,0 +1,104 @@
+diff --git a/crates/orx/src/commands/up.rs b/crates/orx/src/commands/up.rs
+index f2eac666..a1d8df8b 100644
+--- a/crates/orx/src/commands/up.rs
++++ b/crates/orx/src/commands/up.rs
+@@ -11 +11 @@ use axum::extract::{DefaultBodyLimit, Path, Query, State};
+-use axum::http::{header, HeaderMap, Method, StatusCode, Uri};
++use axum::http::{header, HeaderMap, Method, StatusCode};
+diff --git a/crates/orx/src/commands/up/server/routes.rs b/crates/orx/src/commands/up/server/routes.rs
+index be3a9945..1c5455cd 100644
+--- a/crates/orx/src/commands/up/server/routes.rs
++++ b/crates/orx/src/commands/up/server/routes.rs
+@@ -395 +395 @@ pub(in crate::commands::up) fn asset_response(
+-        file.data.into_owned(),
++        axum::body::Body::from(file.data),
+@@ -400,2 +400,18 @@ pub(in crate::commands::up) fn asset_response(
+-pub(crate) async fn spa(uri: Uri) -> Response {
+-    let path = uri.path().trim_start_matches('/');
++fn accepts_gzip(headers: &HeaderMap) -> bool {
++    headers
++        .get_all(header::ACCEPT_ENCODING)
++        .iter()
++        .filter_map(|value| value.to_str().ok())
++        .flat_map(|value| value.split(','))
++        .any(|coding| {
++            let (name, weight) = coding.split_once(';').unwrap_or((coding, "q=1"));
++            name.trim().eq_ignore_ascii_case("gzip")
++                && weight.trim().split_once('=').is_some_and(|(key, value)| {
++                    key.eq_ignore_ascii_case("q")
++                        && value.parse::<f32>().is_ok_and(|q| q > 0.0 && q <= 1.0)
++                })
++        })
++}
++
++pub(crate) async fn spa(request: axum::extract::Request) -> Response {
++    let path = request.uri().path().trim_start_matches('/');
+@@ -406,2 +422,23 @@ pub(crate) async fn spa(uri: Uri) -> Response {
+-    if let Some(file) = UiDist::get(candidate) {
+-        return asset_response(candidate, file);
++    let varies = candidate.starts_with("assets/")
++        && (candidate.ends_with(".js") || candidate.ends_with(".css"));
++    let gzip = if varies && accepts_gzip(request.headers()) {
++        UiDist::get(&format!("{candidate}.gz"))
++    } else {
++        None
++    };
++    let encoded = gzip.is_some();
++    if let Some(file) = gzip.or_else(|| UiDist::get(candidate)) {
++        let mut response = asset_response(candidate, file);
++        if varies {
++            response.headers_mut().insert(
++                header::VARY,
++                header::HeaderValue::from_static("Accept-Encoding"),
++            );
++        }
++        if encoded {
++            response.headers_mut().insert(
++                header::CONTENT_ENCODING,
++                header::HeaderValue::from_static("gzip"),
++            );
++        }
++        return response;
+diff --git a/crates/orx/src/commands/up_remote.rs b/crates/orx/src/commands/up_remote.rs
+index ae392d1d..47fc8457 100644
+--- a/crates/orx/src/commands/up_remote.rs
++++ b/crates/orx/src/commands/up_remote.rs
+@@ -6 +6 @@ use axum::extract::{Query, Request, State};
+-use axum::http::{header, HeaderMap, HeaderValue, StatusCode, Uri};
++use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+@@ -76,2 +76,2 @@ impl remote::gateway::Laptop for Orx {
+-    fn spa(&self, uri: Uri) -> BoxFuture<'static, Response> {
+-        Box::pin(crate::commands::up::spa(uri))
++    fn spa(&self, request: Request) -> BoxFuture<'static, Response> {
++        Box::pin(crate::commands::up::spa(request))
+diff --git a/crates/remote/src/gateway.rs b/crates/remote/src/gateway.rs
+index 9e6588c9..b1a87284 100644
+--- a/crates/remote/src/gateway.rs
++++ b/crates/remote/src/gateway.rs
+@@ -64 +64 @@ pub trait Laptop: Send + Sync {
+-    fn spa(&self, uri: axum::http::Uri) -> BoxFuture<'static, Response>;
++    fn spa(&self, request: Request) -> BoxFuture<'static, Response>;
+@@ -2540 +2540 @@ async fn gateway_fallback(State(session): State<Arc<RemoteSession>>, request: Re
+-            return session.laptop.spa(request.uri().clone()).await;
++            return session.laptop.spa(request).await;
+diff --git a/ui/vite.config.ts b/ui/vite.config.ts
+index a5e4e8b4..732087e8 100644
+--- a/ui/vite.config.ts
++++ b/ui/vite.config.ts
+@@ -5 +5 @@ import { execFile } from "node:child_process";
+-import { cpSync, createReadStream, readFileSync, statSync } from "node:fs";
++import { cpSync, createReadStream, readFileSync, statSync, writeFileSync } from "node:fs";
+@@ -9,0 +10 @@ import { promisify } from "node:util";
++import { gzipSync } from "node:zlib";
+@@ -175,0 +177,11 @@ export default defineConfig({
++    {
++      name: "dashboard-compression",
++      apply: "build",
++      writeBundle(options, bundle) {
++        for (const name of Object.keys(bundle)) {
++          if (!/^assets\/.*\.(js|css)$/.test(name)) continue;
++          const path = join(options.dir ?? outDir, name);
++          if (statSync(path).size >= 32 * 1024) writeFileSync(path + ".gz", gzipSync(readFileSync(path)));
++        }
++      },
++    },

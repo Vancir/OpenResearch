@@ -1,0 +1,30 @@
+diff --git a/ui/src/components/CsvTable.tsx b/ui/src/components/CsvTable.tsx
+index 1d96d801..5bd08c35 100644
+--- a/ui/src/components/CsvTable.tsx
++++ b/ui/src/components/CsvTable.tsx
+@@ -3 +2,0 @@ import {
+-  columnFilteringFeature,
+@@ -6 +4,0 @@ import {
+-  createFilteredRowModel,
+@@ -8 +5,0 @@ import {
+-  globalFilteringFeature,
+@@ -38,3 +34,0 @@ const features = tableFeatures({
+-  columnFilteringFeature,
+-  globalFilteringFeature,
+-  filteredRowModel: createFilteredRowModel(),
+@@ -45,3 +38,0 @@ type Row = string[];
+-const includesCell = (row: { original: Row }, columnId: string, query: string) =>
+-  row.original[Number(columnId)]?.toLowerCase().includes(query) ?? false;
+-
+@@ -109,4 +100 @@ export function CsvTable({
+-    globalFilterFn: includesCell,
+-    getColumnCanGlobalFilter: () => true,
+-    state: { globalFilter },
+-  }), [body, columns, globalFilter]));
++  }), [body, columns]));
+@@ -114 +102,4 @@ export function CsvTable({
+-  const { rows } = table.getRowModel();
++  const sortedRows = table.getRowModel().rows;
++  const rows = useMemo(() => globalFilter
++    ? sortedRows.filter((row) => row.original.some((cell) => cell.toLowerCase().includes(globalFilter)))
++    : sortedRows, [sortedRows, globalFilter]);
