@@ -74,13 +74,17 @@ pub fn oversized_request_index(
 ) -> Result<Option<String>> {
     let separators = " :\n\n\n".len();
     let threshold = bytes / (delegation::REF_LEN + separators);
-    let Some(users) = turns::db::long_branch_user_ids(store, parent, leaf, threshold)? else {
+    let mut minimum = 0;
+    let mut index_bytes = 0;
+    let users = turns::db::long_branch_user_ids_until(store, parent, leaf, threshold, |id| {
+        let len = id.len().min(delegation::REF_LEN);
+        minimum += len + separators;
+        index_bytes += len + 1;
+        index_bytes - 1 > bytes
+    })?;
+    let Some(users) = users else {
         return Ok(None);
     };
-    let minimum = users
-        .iter()
-        .map(|id| id.len().min(delegation::REF_LEN) + separators)
-        .sum::<usize>();
     Ok((minimum > bytes).then(|| request_index(users.iter().map(String::as_str), leaf, bytes)))
 }
 

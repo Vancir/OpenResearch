@@ -228,7 +228,7 @@ pub fn branch_message_ids(store: &Store, leaf: &str, session_id: &str) -> Result
 fn read_branch<T>(
     leaf: &str,
     mut read: impl FnMut(&str) -> QueryResult<Option<T>>,
-    parent: impl Fn(&T) -> Option<&str>,
+    mut parent: impl FnMut(&T) -> Option<&str>,
 ) -> QueryResult<Vec<T>> {
     let mut seen = HashSet::new();
     let mut path = Vec::new();
@@ -276,11 +276,12 @@ pub fn branch_messages_until(
     })
 }
 
-pub fn long_branch_user_ids(
+pub fn long_branch_user_ids_until(
     store: &Store,
     session: &str,
     leaf: &str,
     threshold: usize,
+    mut stop: impl FnMut(&str) -> bool,
 ) -> Result<Option<Vec<String>>> {
     use super::schema::chat_messages as m;
     store.conn().transaction(|conn| {
@@ -303,7 +304,13 @@ pub fn long_branch_user_ids(
                     .first::<(String, Option<String>, bool)>(conn)
                     .optional()
             },
-            |row| row.1.as_deref(),
+            |(id, parent, user)| {
+                if *user && stop(id) {
+                    None
+                } else {
+                    parent.as_deref()
+                }
+            },
         )?;
         let users: Vec<_> = path
             .into_iter()
