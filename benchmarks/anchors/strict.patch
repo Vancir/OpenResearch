@@ -1,0 +1,19 @@
+diff --git a/crates/turns/src/db/transcript.rs b/crates/turns/src/db/transcript.rs
+index 7bda308c..06f02371 100644
+--- a/crates/turns/src/db/transcript.rs
++++ b/crates/turns/src/db/transcript.rs
+@@ -17,0 +18 @@ const MIN_COMPACTION: i64 = BRANCH_PAGE as i64 * 2 - DENSE_TAIL;
++const _: () = assert!(DENSE_TAIL >= MAX_APPENDED);
+@@ -140,3 +140,0 @@ impl Continuation {
+-        if path.sparse_until.is_some() {
+-            return Ok(None);
+-        }
+@@ -199 +197 @@ impl Continuation {
+-        for entry in recent.iter_mut() {
++        for index in 0..recent.len() {
+@@ -203,3 +201,2 @@ impl Continuation {
+-            let previous = entry.estimated_bytes();
+-            if entry.compact() {
+-                bytes = bytes - previous + entry.estimated_bytes();
++            if recent[index].compact() {
++                bytes = recent.iter().map(Self::estimated_bytes).sum();

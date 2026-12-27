@@ -1,0 +1,189 @@
+diff --git a/crates/turns/src/db/transcript.rs b/crates/turns/src/db/transcript.rs
+index 5dd68fb7..06f02371 100644
+--- a/crates/turns/src/db/transcript.rs
++++ b/crates/turns/src/db/transcript.rs
+@@ -14,0 +15,4 @@ const MAX_BLOCK: usize = 4096 * 7 / 8;
++const STRIDE: i64 = 4;
++const DENSE_TAIL: i64 = BRANCH_PAGE as i64 / 2;
++const MIN_COMPACTION: i64 = BRANCH_PAGE as i64 * 2 - DENSE_TAIL;
++const _: () = assert!(DENSE_TAIL >= MAX_APPENDED);
+@@ -21,0 +26 @@ struct PathIndex {
++    sparse_until: Option<i64>,
+@@ -30,0 +36,24 @@ impl PathIndex {
++    fn compact(&mut self) -> bool {
++        let Some(last) = self.messages.iter().flat_map(HashMap::values).max() else {
++            return false;
++        };
++        let until = i64::from(*last) - DENSE_TAIL;
++        if until - self.sparse_until.unwrap_or(0) < MIN_COMPACTION {
++            return false;
++        }
++        let blocks = std::mem::take(&mut self.messages);
++        let mut block = 0;
++        for (key, rank) in blocks.into_iter().flatten() {
++            let position = i64::from(rank);
++            if position < until && position != self.head && position % STRIDE != 0 {
++                continue;
++            }
++            if self.messages[block].len() == MAX_BLOCK && block + 1 < self.messages.len() {
++                block += 1;
++            }
++            self.messages[block].insert(key, rank);
++        }
++        self.sparse_until = Some(until);
++        true
++    }
++
+@@ -147 +176,9 @@ impl Continuation {
+-    fn remember(self) {
++    fn compact(&mut self) -> bool {
++        Arc::get_mut(&mut self.path).is_some_and(|path| {
++            path.get_mut()
++                .unwrap_or_else(PoisonError::into_inner)
++                .compact()
++        })
++    }
++
++    fn remember(mut self) {
+@@ -150,2 +187,4 @@ impl Continuation {
+-        if self.estimated_bytes() <= CACHE_BYTES {
+-            recent.push(self);
++        if self.estimated_bytes() > CACHE_BYTES
++            && (!self.compact() || self.estimated_bytes() > CACHE_BYTES)
++        {
++            return;
+@@ -153,12 +192,52 @@ impl Continuation {
+-        let mut bytes = 0;
+-        let keep = recent
+-            .iter()
+-            .rev()
+-            .take(MAX_CONTINUATIONS)
+-            .take_while(|entry| {
+-                bytes += entry.estimated_bytes();
+-                bytes <= CACHE_BYTES
+-            })
+-            .count();
+-        let discard = recent.len() - keep;
+-        recent.drain(..discard);
++        recent.push(self);
++        if recent.len() > MAX_CONTINUATIONS {
++            recent.remove(0);
++        }
++        let mut bytes: usize = recent.iter().map(Self::estimated_bytes).sum();
++        for index in 0..recent.len() {
++            if bytes <= CACHE_BYTES {
++                break;
++            }
++            if recent[index].compact() {
++                bytes = recent.iter().map(Self::estimated_bytes).sum();
++            }
++        }
++        while bytes > CACHE_BYTES {
++            recent.remove(0);
++            bytes = recent.iter().map(Self::estimated_bytes).sum();
++        }
++    }
++}
++
++fn walk_sparse(
++    store: &Store,
++    session: &str,
++    start: &str,
++    page_size: usize,
++    path: &Mutex<PathIndex>,
++    mut position: i64,
++    mut select: impl FnMut(store_sql::ChatAncestor) -> bool,
++) -> Result<bool> {
++    let mut pending = HashMap::new();
++    let mut end = None;
++    let mut conflict = false;
++    let size = (page_size + STRIDE as usize - 1).min(BRANCH_PAGE);
++    walk_branch_until(&mut store.conn(), session, start, size, |row| {
++        let previous = path
++            .lock()
++            .unwrap_or_else(PoisonError::into_inner)
++            .position(&row.id);
++        if previous.is_some_and(|rank| rank != position)
++            || pending.insert(row.id.clone(), position).is_some()
++        {
++            conflict = true;
++            return true;
++        }
++        position += 1;
++        if end.is_none() && select(row) {
++            end = Some(position);
++        }
++        end.is_some_and(|stop| position >= stop + STRIDE - 1)
++    })?;
++    if conflict || pending.is_empty() {
++        return Ok(false);
+@@ -165,0 +245,4 @@ impl Continuation {
++    let mut index = path.lock().unwrap_or_else(PoisonError::into_inner);
++    Ok(pending
++        .into_iter()
++        .all(|(id, rank)| rank >= end.unwrap_or(position) || index.visit(&id, rank)))
+@@ -172 +255 @@ pub fn transcript_page(
+-    mut before: Option<&str>,
++    before: Option<&str>,
+@@ -175 +257,0 @@ pub fn transcript_page(
+-    use super::schema::chat_messages as m;
+@@ -177,0 +260,14 @@ pub fn transcript_page(
++    read_page(store, scope, session, leaf, before, limit, resume)
++}
++
++fn read_page(
++    store: &Store,
++    scope: BranchScope,
++    session: &str,
++    leaf: Option<&str>,
++    cursor: Option<&str>,
++    limit: usize,
++    resume: Option<(Arc<Mutex<PathIndex>>, i64)>,
++) -> Result<(Vec<super::StoredChatMessage>, bool)> {
++    use super::schema::chat_messages as m;
++    let mut before = cursor;
+@@ -185,0 +282,6 @@ pub fn transcript_page(
++    let sparse = resumed
++        && path
++            .lock()
++            .unwrap_or_else(PoisonError::into_inner)
++            .sparse_until
++            .is_some();
+@@ -208,7 +310,11 @@ pub fn transcript_page(
+-        walk_branch_until(&mut store.conn(), session, start, page_size, |row| {
+-            if !path
+-                .lock()
+-                .unwrap_or_else(PoisonError::into_inner)
+-                .visit(&row.id, position)
+-            {
+-                return true;
++        if sparse {
++            if !walk_sparse(
++                store,
++                session,
++                start,
++                page_size,
++                &path,
++                position,
++                &mut select,
++            )? {
++                return read_page(store, scope, session, leaf, cursor, limit, None);
+@@ -216 +321,0 @@ pub fn transcript_page(
+-            position += 1;
+@@ -218,2 +323,14 @@ pub fn transcript_page(
+-            select(row)
+-        })?;
++        } else {
++            walk_branch_until(&mut store.conn(), session, start, page_size, |row| {
++                if !path
++                    .lock()
++                    .unwrap_or_else(PoisonError::into_inner)
++                    .visit(&row.id, position)
++                {
++                    return true;
++                }
++                position += 1;
++                found = true;
++                select(row)
++            })?;
++        }

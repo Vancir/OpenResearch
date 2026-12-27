@@ -1,0 +1,6 @@
+5af91e0fcef5b50fd8c2a472c4222fc6b20ab5153ec67c1e66d9ddc7cdaa5bd2  crates/turns/src/db/links.rs
+3b982b09abed8a765328976c5409f4bee9ddd0fff31bb943610692a5b56a37c7  crates/turns/src/db/transcript.rs
+943de4650d37e3fbf28abe03695d9d731438d38b634f6e86df76066cf1bee256  crates/chats/src/delegation.rs
+81e3fcc096f83b92b3bbdbbe7846e706fb8c120673fbcacd83eaccc5fc1d0a0f  crates/chats/src/shell.rs
+af04b3c9a3ac6a17e8a8fddda8c7cfd2508f16111f8e9eb098fdae647dbf2d3b  crates/store/src/open.rs
+3820758e222ce720e7bef1605420f167c52c4bd170b8146449c8c0111eaa6977  e2e/tests/chat-history.spec.ts
