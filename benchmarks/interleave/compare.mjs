@@ -114,12 +114,18 @@ try{
      }
      const log=readFileSync(orx.log,'utf8').slice(offset).split('\n')
      const visits=(session,pages,extra)=>{
-      const rows=log.filter(s=>s.startsWith('VISIT '+session+' ')).map(s=>s.split(' ').slice(2).map(Number))
+      const rows=log.filter(s=>s.startsWith('VISIT '+session+' ')).map(s=>s.split(' ').slice(2))
       assert.equal(rows.length,pages.length+extra,title)
-      assert(rows.every(r=>r[0]===slots[key]&&r[2]>0))
+      assert(rows.every(r=>Number(r[0])===slots[key]&&Number(r[2])>0))
       const measured=rows.slice(0,pages.length)
-      assert.deepEqual(measured.map(r=>r[3]),pages.map(r=>r.rows))
-      return {hits:sum(measured.map(r=>r[1])),ancestors:sum(measured.map(r=>r[2]))}
+      assert.deepEqual(measured.map(r=>Number(r[3])),pages.map(r=>r.rows))
+      const reasons={first:0,absent:0,leaf:0,cursor:0,version:0,hit:0}
+      for(const [,,,,reason] of measured){
+       assert(Object.hasOwn(reasons,reason))
+       reasons[reason]++
+      }
+      assert.equal(reasons.hit,sum(measured.map(r=>Number(r[1]))))
+      return {hits:reasons.hit,ancestors:sum(measured.map(r=>Number(r[2]))),reasons}
      }
      const counts=visits(chatId,results,switched?2:0)
      const otherCounts=visits(second.chatId,companion,0)
