@@ -72,7 +72,7 @@ export interface OrxEventHandlers {
   onRunMonitor?: (event: RunMonitorEvent) => void;
   onExperiment?: (experiment: LocalExperiment) => void;
   onProject?: (project: Project) => void;
-  onReconnect?: () => void;
+  onReconnect?: (coveredFirstReads?: boolean) => void;
   onArtifacts?: (projectId: string) => void;
   onUsageChanged?: () => void;
 }
@@ -300,7 +300,7 @@ export function createEvents(client: WorkspaceClient, machine: string) {
           needsRepair = true;
           offlineTimer ??= window.setTimeout(() => setConnected(false), OFFLINE_AFTER_MS);
         },
-        onOpen() {
+        onOpen(coveredFirstReads) {
           feedOpen = true;
           window.clearTimeout(offlineTimer);
           offlineTimer = undefined;
@@ -311,7 +311,7 @@ export function createEvents(client: WorkspaceClient, machine: string) {
             emitProjectActivityEvent();
             if (needsRepair) emitHarnessAuth({ harness: "*", authState: "unknown" });
           } else {
-            ref.current.onReconnect?.();
+            ref.current.onReconnect?.(coveredFirstReads);
           }
           hasOpened.current = true;
           needsRepair = true;

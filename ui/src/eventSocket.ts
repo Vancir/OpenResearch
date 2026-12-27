@@ -7,7 +7,7 @@ const PROBE_AFTER_MS = 30_000;
 export interface EventFeed {
   machine: string;
   url: (path: string) => string;
-  onOpen: () => void;
+  onOpen: (coveredFirstReads?: boolean) => void;
   onError: () => void;
   handlers: { [K in keyof UiEventMap]: (data: UiEventMap[K]) => void };
 }
@@ -37,6 +37,16 @@ let usesSources = false;
 let retryTimer: number | undefined;
 let countedFailures = 0;
 let streamCheck: { source: EventSource; works?: boolean } | null = null;
+let startup: { id: number; state: "waiting" | "ready" | "covered" | "down" } | undefined;
+
+export function prepareLocalFeed() {
+  if (socket || location.pathname === "/remote-launch") return;
+  startup = { id: ++lastId, state: "waiting" };
+  connect();
+  return () => {
+    if (startup?.state === "ready") startup.state = "covered";
+  };
+}
 
 export function openEventFeed(feed: EventFeed): () => void {
   feeds.set(feed, usesSources ? openSource(feed) : () => {});
@@ -114,6 +124,7 @@ function connect() {
     if (socket !== attempt) return;
     window.clearTimeout(deadline);
     socket = null;
+    startup = undefined;
     if (opened) takesRequests = nextAttempt();
     else settleAttempt(false);
     subscriptions.clear();
@@ -130,6 +141,7 @@ function connect() {
 
   attempt.onopen = () => {
     send({ type: "hello" });
+    if (startup) send({ type: "subscribe", id: startup.id, machine: "local" });
     if (!usesSources) for (const feed of feeds.keys()) subscribe(feed);
   };
 
@@ -152,6 +164,12 @@ function connect() {
       streamCheck?.source.close();
       streamCheck = null;
       if (usesSources) leaveSources();
+      return;
+    }
+
+    if (startup && frame.id === startup.id) {
+      if (frame.type === "ready" || frame.type === "down") startup.state = frame.type;
+      else if (startup.state === "covered") startup.state = "ready";
       return;
     }
 
@@ -185,12 +203,23 @@ function send(frame: ClientFrame) {
 }
 
 function subscribe(feed: EventFeed) {
-  const id = ++lastId;
+  const pending = feed.machine === "local" ? startup : undefined;
+  const id = pending?.id ?? ++lastId;
   subscriptions.set(id, feed);
   feeds.set(feed, () => {
     if (subscriptions.delete(id)) send({ type: "unsubscribe", id });
   });
-  send({ type: "subscribe", id, machine: feed.machine });
+  if (!pending) {
+    send({ type: "subscribe", id, machine: feed.machine });
+    return;
+  }
+  startup = undefined;
+  if (pending.state === "waiting") return;
+  queueMicrotask(() => {
+    if (!subscriptions.has(id)) return;
+    if (pending.state === "down") feed.onError();
+    else feed.onOpen(pending.state === "covered");
+  });
 }
 
 function countFailure() {
