@@ -39,6 +39,34 @@ test('sidebar pages agree with individual chats across an archive boundary', asy
   expect(first.sessions.find((s) => s.id === active)).toMatchObject({ ...session, lastTurn: { state: 'completed' } })
 })
 
+test('a sidebar click takes precedence over a project that is still opening', async ({ page, project, orx, agent }) => {
+  const other = await orx.createProject(`click-${test.info().testId.slice(-8)}-${test.info().repeatEachIndex}`)
+  const { session } = await orx.api<{ session: { id: string } }>('/api/chat/sessions', { projectId: other.id })
+  const path = `/api/chat/sessions/${session.id}`
+  agent.script('Check the result.', [{ say: 'The result is ready.' }])
+  await orx.api(`${path}/message`, { text: 'Check the result.' })
+  await expect.poll(async () => (await orx.api<{ session: { busy: boolean } }>(path)).session.busy).toBe(false)
+  await orx.api(path, { title: 'Latest result' }, 'PATCH')
+  await page.addInitScript((id) => {
+    localStorage.setItem('sidebar-grouping', 'inbox')
+    const clicked = Promise.withResolvers<void>()
+    document.addEventListener('click', () => clicked.resolve(), { once: true })
+    const fetch = window.fetch
+    window.fetch = async (input, init) => {
+      const response = await fetch(input, init)
+      const url = new URL(response.url)
+      if (url.pathname === '/api/chat/sessions' && url.searchParams.get('projectId') === id) await clicked.promise
+      return response
+    }
+  }, project.id)
+  const loading = page.waitForResponse((response) => new URL(response.url()).searchParams.get('projectId') === project.id && response.url().includes('/api/chat/sessions?'))
+  await project.open(page)
+  await loading
+  await page.getByRole('complementary').getByRole('button', { name: /^Latest result/ }).click()
+  await expect(page.getByText('The result is ready.', { exact: true })).toBeVisible()
+  await expect(page).toHaveURL(new RegExp(`/projects/${other.id}/tasks/${session.id}`))
+})
+
 test("Rename in a chat's menu edits its name in the sidebar", async ({ page, project, agent }) => {
   agent.script('Name this chat.', [{ say: 'Ready to be renamed.' }])
   await project.open(page)
