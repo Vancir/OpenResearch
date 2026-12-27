@@ -1,0 +1,82 @@
+diff --git a/crates/turns/src/answer.rs b/crates/turns/src/answer.rs
+index 20100b7d..e9d5fcee 100644
+--- a/crates/turns/src/answer.rs
++++ b/crates/turns/src/answer.rs
+@@ -6 +6 @@ use tokio::sync::OwnedMutexGuard;
+-use crate::db::StoredChatMessage;
++use crate::db::{assistant_prompt_candidates, StoredChatMessage};
+@@ -33 +33 @@ impl Permissions<'_> {
+-        let messages = Turns::messages(&store, session_id)?;
++        let messages = assistant_prompt_candidates(&store, session_id)?;
+@@ -35,3 +34,0 @@ impl Permissions<'_> {
+-            if stored.role != "assistant" {
+-                continue;
+-            }
+@@ -71,4 +68,4 @@ impl Permissions<'_> {
+-                for stored in Turns::messages(&store, session_id)?.iter().rev() {
+-                    if stored.role != "assistant" {
+-                        continue;
+-                    }
++                for stored in assistant_prompt_candidates(&store, session_id)?
++                    .iter()
++                    .rev()
++                {
+@@ -204,4 +201,4 @@ fn find_prompt(
+-    for msg in Turns::messages(store, session_id)?.into_iter().rev() {
+-        if msg.role != "assistant" {
+-            continue;
+-        }
++    for msg in assistant_prompt_candidates(store, session_id)?
++        .into_iter()
++        .rev()
++    {
+@@ -242,4 +239 @@ pub fn first_unresolved_permission_id(session_id: &str) -> Result<Option<String>
+-    for msg in Turns::messages(&store, session_id)? {
+-        if msg.role != "assistant" {
+-            continue;
+-        }
++    for msg in assistant_prompt_candidates(&store, session_id)? {
+@@ -312 +306 @@ impl Permissions<'_> {
+-        let stale: Vec<_> = Turns::messages(&store, session_id)?
++        let stale: Vec<_> = assistant_prompt_candidates(&store, session_id)?
+@@ -314 +307,0 @@ impl Permissions<'_> {
+-            .filter(|msg| msg.role == "assistant")
+diff --git a/crates/turns/src/db/links.rs b/crates/turns/src/db/links.rs
+index 76212cb8..7e200b34 100644
+--- a/crates/turns/src/db/links.rs
++++ b/crates/turns/src/db/links.rs
+@@ -182,3 +182 @@ const PROMPT_PART_JSONB: &str = "\x47type\x67prompt";
+-pub(super) fn with_prompts(
+-    session_id: &str,
+-) -> chat_messages::BoxedQuery<'_, diesel::sqlite::Sqlite> {
++fn prompt_candidates(session_id: &str) -> chat_messages::BoxedQuery<'_, diesel::sqlite::Sqlite> {
+@@ -191,4 +188,0 @@ pub(super) fn with_prompts(
+-        .filter(store_sql::contains_text(
+-            chat_messages::parts_json,
+-            PROMPT_PART_JSONB,
+-        ))
+@@ -197,0 +192,24 @@ pub(super) fn with_prompts(
++pub(super) fn with_prompts(
++    session_id: &str,
++) -> chat_messages::BoxedQuery<'_, diesel::sqlite::Sqlite> {
++    prompt_candidates(session_id).filter(store_sql::contains_text(
++        chat_messages::parts_json,
++        PROMPT_PART_JSONB,
++    ))
++}
++
++pub(crate) fn assistant_prompt_candidates(
++    store: &Store,
++    session_id: &str,
++) -> Result<Vec<super::StoredChatMessage>> {
++    let mut candidates = prompt_candidates(session_id)
++        .filter(chat_messages::role.eq("assistant"))
++        .select((
++            super::StoredChatMessage::as_select(),
++            store_sql::rowid(chat_messages::table),
++        ))
++        .load::<(super::StoredChatMessage, i64)>(&mut *store.conn())?;
++    candidates.sort_unstable_by_key(|(message, rowid)| (message.created_at, *rowid));
++    Ok(candidates.into_iter().map(|(message, _)| message).collect())
++}
++

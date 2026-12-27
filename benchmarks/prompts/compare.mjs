@@ -1,0 +1,193 @@
+import {clock,origin,timeline} from './timeline.mjs'
+import {resolve} from 'node:path'
+import {readFileSync,rmSync,statSync,openSync,closeSync,readSync} from 'node:fs'
+import {createHash} from 'node:crypto'
+import {setTimeout as delay} from 'node:timers/promises'
+import assert from 'node:assert/strict'
+const small=process.argv.includes('--smoke')
+const paths=Object.fromEntries(['current','next'].map(key=>[key,resolve(key,'orx')]))
+process.env.ORX_E2E_BINARY=paths.next
+process.env.TEST_PARALLEL_INDEX='28'
+const {startAgentScripts}=await import(resolve('e2e/src/agent.ts'))
+const {startOutside}=await import(resolve('e2e/src/outside.ts'))
+const {startOrx}=await import(resolve('e2e/src/orx.ts'))
+const hash=data=>createHash('sha256').update(data).digest('hex')
+const report=data=>console.log((small?'SMOKE ':'::orx:: ')+JSON.stringify(data))
+const rounds=small?1:12
+const median=values=>{const sorted=values.toSorted((a,b)=>a-b);return (sorted[Math.floor(values.length/2)]+sorted[Math.ceil(values.length/2)-1])/2}
+function since(file,offset){
+ const fd=openSync(file,'r')
+ try{
+  const buf=Buffer.alloc(statSync(file).size-offset)
+  assert.equal(readSync(fd,buf,0,buf.length,offset),buf.length)
+  return buf.toString('utf8').split('\n')
+ }finally{closeSync(fd)}
+}
+async function trace(offset,prefix,minimum=1){
+ for(let n=0;n<60;n++){
+  const lines=since(orx.log,offset).filter(line=>line.startsWith(prefix))
+  if(lines.length>=minimum)return lines.map(line=>JSON.parse(line.slice(prefix.length)))
+  await delay(15)
+ }
+ throw Error('missing '+prefix)
+}
+const agent=await startAgentScripts(),outside=await startOutside()
+let orx
+const root='/api/chat/sessions/'
+async function idle(path){
+ for(let n=0;n<1500;n++){
+  const {session}=await orx.api(path)
+  if(!session.busy)return session
+  await delay(20)
+ }
+ throw Error('unfinished '+path)
+}
+let project
+const create=async()=>root+(await orx.api('/api/chat/sessions',{projectId:project.id})).session.id
+const metrics={}
+const totalTurns=rounds*4
+const reply='A reply with the word prompt.'
+function record(step,row){
+ console.log(small?'SMOKE_TURN':'TURN',JSON.stringify(row))
+ const m={}
+ for(const field of ['prompt','stale','count','finish','postLaunch']){
+  const id=[row.name,row.mode,field].join('_')
+  const metric=row.key+'_'+id
+  assert(Number.isFinite(row[field])&&row[field]>=0)
+  const series=metrics[metric]??=[]
+  series.push(row[field])
+  m[metric]=median(series)
+ }
+ report({step,m})
+}
+async function seed(name,count,width,index){
+ const path=await create()
+ for(let i=1;i<=count;i++){
+  await orx.api(path+'/shell',{command:"printf '%0"+width+"d' "+i})
+  if(i%32===0||i===count)report({step:index*count+i})
+ }
+ const text='Initial trial.'
+ agent.script(text,[{say:reply}])
+ await orx.api(path+'/message',{text})
+ const {activeLeafId,harness,nativeConfiguration}=await idle(path)
+ assert(harness.startsWith('acp:')&&nativeConfiguration.sessionId)
+ const {messages}=await orx.api(path+'/messages')
+ assert.equal(messages.length,count+2)
+ assert.equal(messages.at(-1).id,activeLeafId)
+ assert.equal(messages.at(-1).role,'assistant')
+ assert(JSON.stringify(messages.at(-1).parts).includes(reply))
+ const bytes=Buffer.byteLength(JSON.stringify(messages))
+ assert(bytes>count*width)
+ console.log('SEED',JSON.stringify({name,index,count,width,bytes}))
+ return {path,native:nativeConfiguration.sessionId,index,refs:[]}
+}
+async function visit(fixture,name,key,j,previous){
+ const {path,native,index}=fixture
+ const mode=previous?'warm':'cold'
+ const id=path.slice(root.length)
+ const token=[name,key,j,mode].join('-')
+ const text='Collect '+name+' '+j+' '+mode+'.'
+ const off=statSync(orx.log).size,agentOff=statSync(orx.agentLog).size
+ agent.script(text,[{hold:token},{say:reply}])
+ const sent=clock()
+ const submission=orx.api(path+'/message',{text})
+ const ack=agent.reached(token).then(()=>clock())
+ let confirmed
+ try{
+  const result=await Promise.race([Promise.all([submission,ack]),delay(45000,null,{ref:false}).then(()=>{throw Error('timeout '+token)})])
+  confirmed=result[1]
+ }finally{agent.release(token)}
+ const state=await idle(path)
+ const finish=(clock()-sent)/1e6
+ assert(state.nativeConfiguration.models)
+ assert.equal(state.nativeModels[0].id,'e2e')
+ const scans=await trace(off,'CLEAN '+id+' ',2)
+ const server=since(orx.log,off),log=since(orx.agentLog,agentOff)
+ const timing=timeline(server,log,{id,text,native,sent,confirmed,previous})
+ assert.equal(timing.reused,!!previous)
+ const prefix=timing.pid+' ← '+(origin+BigInt(timing.loaded))+' '
+ const requests=log.filter(s=>s.startsWith(prefix)&&s.includes('session/'))
+  .map(s=>JSON.parse(s.slice(s.indexOf('{'))))
+ assert(!requests.some(p=>p.method==='session/new'))
+ assert.deepEqual(requests.filter(p=>p.method==='session/load').map(p=>p.params.sessionId),previous?[]:[native])
+ const prompts=requests.filter(p=>p.method==='session/prompt')
+ assert.equal(prompts.length,1)
+ assert.equal(prompts[0].params.sessionId,native)
+ const input=prompts[0].params.prompt
+ const ref=input[0].text.split('\n')[0]
+ assert.match(ref,/^msg_[0-9a-f]{8}$/)
+ assert.deepEqual(input,[{type:'text',text:ref+'\n'+text}])
+ fixture.refs.push(ref)
+ const digest=hash(text)
+ async function single(label){
+  const rows=await trace(off,label+' '+id+' ')
+  assert.equal(rows.length,1,label)
+  return rows[0]
+ }
+ const [before,after]=await single('BOOK')
+ const [start,end,getStart,getEnd]=await single('CLIENT')
+ const [preSkills,postSkills]=await single('SKILLS')
+ assert(before<=after&&after<=start&&end<=getStart&&getStart<=preSkills&&postSkills<=getEnd&&getEnd<=timing.received)
+ assert.equal(scans.length,2)
+ const [[began,loaded,done,count],[dropStart,,dropDone,dropCount]]=scans
+ assert(start<=began&&began<=loaded&&loaded<=done&&done<=end&&timing.received<=dropStart)
+ for(const scan of scans){
+  assert.equal(scan[4],0)
+  assert.equal(scan[5],Number(key==='next'))
+  assert(scan[3]>0)
+ }
+ const rss=small?undefined:Number(readFileSync('/proc/'+orx.pid()+'/status','utf8').match(/^VmHWM:\s+(\d+) kB/m)[1])/1024
+ return {name,key,j,index,mode,...timing,book:(after-before)/1e6,stale:(end-start)/1e6,
+  loadRows:(loaded-began)/1e6,count,get:(getEnd-getStart)/1e6,skills:(postSkills-preSkills)/1e6,
+  drop:(dropDone-dropStart)/1e6,dropCount,finish,rss,digest,ref,bytes:Buffer.byteLength(JSON.stringify(input))}
+}
+async function compare(name,count,width){
+ report({phase:'fill_'+name,step:0,of:count*2,unit:'messages'})
+ const sessions=[await seed(name,count,width,0),await seed(name,count,width,1)]
+ report({phase:'measure_'+name,step:0,of:totalTurns,unit:'turns'})
+ let step=0
+ for(let j=0;j<rounds;j++){
+  const digests={}
+  for(const key of j%2?['next','current']:['current','next']){
+   const index=(Math.floor(j/2)+Number(key==='next'))%2
+   console.log('BEGIN',name,j,key,index)
+   await orx.restart('SIGTERM',{binary:paths[key]})
+   let previous
+   for(const mode of ['cold','warm']){
+    const row=await visit(sessions[index],name,key,j,previous)
+    assert.equal(row.mode,mode)
+    digests[mode]??=row.digest
+    assert.equal(row.digest,digests[mode])
+    record(++step,row)
+    previous=row
+   }
+  }
+ }
+ assert.equal(step,totalTurns)
+ for(const {path,refs} of sessions){
+  const {messages}=await orx.api(path+'/messages')
+  assert.equal(messages.length,count+2+4*rounds)
+  assert.deepEqual(messages.slice(count+2).filter(m=>m.role==='user').map(m=>m.id.slice(0,12)),refs)
+  const responses=messages.filter(m=>m.role==='assistant')
+  assert.equal(responses.length,1+2*rounds)
+  for(const m of responses)assert(JSON.stringify(m.parts).includes(reply))
+ }
+}
+try{
+ const hashes=Object.values(paths).map(path=>hash(readFileSync(path)))
+ assert.equal(new Set(hashes).size,2)
+ console.log('BINARIES',...hashes)
+ orx=await startOrx({agent,outside,codex:true,env:{ORX_E2E_AGENT_LOAD_MODELS:'1',ORX_BENCH_ORIGIN:String(origin)}})
+ await orx.onboard()
+ project=await orx.createProject('prompts')
+ await compare('short',small?1:16,8)
+ await compare('thin',small?2:4096,8)
+ await compare('wide',small?3:4096,15000)
+ assert.deepEqual(agent.finish(),[])
+ console.log(small?'SMOKE_VERIFIED':'PROMPT_VERIFIED',rounds)
+}finally{
+ try{
+  await orx?.close()
+  if(orx&&/^\/(?:private\/)?tmp\/orx-e2e-[a-zA-Z0-9]+$/.test(orx.root))rmSync(orx.root,{recursive:true})
+ }finally{await outside.close();await agent.close()}
+}
