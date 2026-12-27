@@ -1,0 +1,26 @@
+--- a/lib/index.js
++++ b/lib/index.js
+@@ -128,0 +129,20 @@
++class EmailPattern extends RegExp {
++  exec(input) {
++    let at = input.indexOf('@', this.lastIndex)
++    while (at !== -1) {
++      let index = at
++      while (index > this.lastIndex && /[-.\w+]/.test(input[index - 1])) index--
++      while (index < at && !previous({input, index}, true)) index++
++      if (index < at) {
++        this.lastIndex = index
++        const match = super.exec(input)
++        if (match && !/[-\d_]$/.test(match[2])) return match
++      }
++      this.lastIndex = at + 1
++      at = input.indexOf('@', this.lastIndex)
++    }
++    this.lastIndex = 0
++    return null
++  }
++}
++
+@@ -135 +155 @@
+-      [/([-.\w+]+)@([-\w]+(?:\.[-\w]+)+)/gu, findEmail]
++      [new EmailPattern(/([-.\w+]+)@([-\w]+(?:\.[-\w]+)+)/gy), findEmail]

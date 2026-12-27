@@ -1,0 +1,10 @@
+221201e4f106026895de97866bc880e2172dea83e2ff6667824b46587eccb521  crates/agents-acp/src/driver.rs
+23d456f9553e00422665a5333684f2a6c5115b2eb33caf7f027597230195db29  crates/agents-acp/src/process/client.rs
+f4dfa518ac3ece8bd30011b31d85fa4f17915d2721bf1d2c854265997657a444  crates/agents-acp/src/process/host.rs
+e7b1067b68101c8b31a07b75690f0fe1b30048e237fb20c41b12b735946bbde5  crates/agents-acp/src/process/launch.rs
+18e6344cdb8d904e4f2e68a32b6cb8d9003a85f59799a87ab83afdae3f002ec6  crates/system/src/process.rs
+efbb92baf2d7fafc7d7070e6e87bc19af10150cff6bb346a07428a0c076ffe95  crates/agents-shared/src/lifecycle.rs
+12cff7669af1fd50678ed28742b1aa4d4dccb79531ac76004b52e5dbfeb1b749  e2e/src/orx.ts
+2f9d2397a63e0e8f8ba81be03ec12539f523000ca3cd118878a93d61329cb086  e2e/src/fake-agent.ts
+8350e16d4aaa49cc2557f67e68e2b86abbb386f4c2148328fdeee02a1f510b1d  ui/src/components/chat/Transcript.tsx
+66c05f69966730fe17eaf62c693d39b002b871b8ee132cc5ec0fb8f0a637fbff  crates/agents-acp/src/process/wire.rs
