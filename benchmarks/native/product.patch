@@ -1,0 +1,122 @@
+diff --git a/crates/chats/src/forks.rs b/crates/chats/src/forks.rs
+index c0a26d39..bad4496b 100644
+--- a/crates/chats/src/forks.rs
++++ b/crates/chats/src/forks.rs
+@@ -444 +444 @@ pub fn effective_bootstrap_context(
+-    let messages = turns::db::branch_messages(store, parent, leaf)?;
++    let messages = turns::db::branch_messages_until(store, parent, leaf, |_| false)?;
+diff --git a/crates/chats/src/handoff.rs b/crates/chats/src/handoff.rs
+index 202b03b2..c3201751 100644
+--- a/crates/chats/src/handoff.rs
++++ b/crates/chats/src/handoff.rs
+@@ -2 +1,0 @@ use crate::db::ChatStore;
+-use std::collections::HashSet;
+@@ -272,6 +271,7 @@ pub struct Position {
+-pub fn position(
+-    session: &StoredChatSession,
+-    path: &[&StoredChatMessage],
+-    unconfirmed: &HashSet<String>,
+-) -> Position {
+-    let seen = path.iter().rposition(|message| {
++pub fn position_for(store: &Store, session: &StoredChatSession) -> Result<Position> {
++    let Some(leaf) = session.active_leaf_id.as_deref() else {
++        return Ok(Position::default());
++    };
++    let snapshot = store.begin_read()?;
++    let unconfirmed = turns::db::unconfirmed_chat_replies(store, &session.id)?;
++    let confirmed = |message: &StoredChatMessage| {
+@@ -285,4 +285,22 @@ pub fn position(
+-    });
+-    let tail = &path[seen.map_or(0, |index| index + 1)..];
+-    let switched = tail.iter().any(|message| {
+-        message
++    };
++    let messages = if session.native_session_id.is_some() {
++        turns::db::branch_messages_until(store, &session.id, leaf, confirmed)?
++    } else {
++        Vec::new()
++    };
++    let history;
++    let path = if messages.is_empty() {
++        history = turns::Turns::messages(store, &session.id)?;
++        active_path(&history, Some(leaf))
++    } else {
++        messages.iter().collect()
++    };
++    snapshot.commit()?;
++
++    let mut position = Position::default();
++    for message in path.into_iter().rev() {
++        if confirmed(message) {
++            position.since = Some(message.id.clone());
++            break;
++        }
++        position.switched |= message
+@@ -291,8 +309,5 @@ pub fn position(
+-            .is_some_and(|harness| *harness != session.harness)
+-            || stored_to_wire(message)
+-                .parts
+-                .iter()
+-                .any(|part| part.tool.as_deref() == Some(SWITCH_TOOL))
+-    });
+-    let context_window = tail.iter().rev().find_map(|message| {
+-        stored_to_wire(message)
++            .is_some_and(|harness| *harness != session.harness);
++        if position.context_window.is_some() {
++            continue;
++        }
++        if let Some(part) = stored_to_wire(message)
+@@ -302,9 +317,10 @@ pub fn position(
+-            .and_then(|part| part.state)
+-            .and_then(|state| state.input)
+-            .filter(|input| input["harness"].as_str() == Some(session.harness.to_string().as_str()))
+-            .and_then(|input| input["contextWindow"].as_u64())
+-    });
+-    Position {
+-        since: seen.map(|index| path[index].id.clone()),
+-        context_window,
+-        switched,
++        {
++            position.switched = true;
++            position.context_window = part
++                .state
++                .and_then(|state| state.input)
++                .filter(|input| {
++                    input["harness"].as_str() == Some(session.harness.to_string().as_str())
++                })
++                .and_then(|input| input["contextWindow"].as_u64());
++        }
+@@ -312,14 +328 @@ pub fn position(
+-}
+-
+-pub fn position_for(store: &Store, session: &StoredChatSession) -> Result<Position> {
+-    let Some(leaf) = session.active_leaf_id.as_deref() else {
+-        return Ok(Position::default());
+-    };
+-    let messages = turns::Turns::messages(store, &session.id)?;
+-    let path = active_path(&messages, Some(leaf));
+-
+-    Ok(position(
+-        session,
+-        &path,
+-        &turns::db::unconfirmed_chat_replies(store, &session.id)?,
+-    ))
++    Ok(position)
+diff --git a/crates/turns/src/db/links.rs b/crates/turns/src/db/links.rs
+index 21d08b99..a620b515 100644
+--- a/crates/turns/src/db/links.rs
++++ b/crates/turns/src/db/links.rs
+@@ -250 +250 @@ fn read_branch<T>(
+-pub fn branch_messages(
++pub fn branch_messages_until(
+@@ -253,0 +254 @@ pub fn branch_messages(
++    stop: impl Fn(&super::StoredChatMessage) -> bool,
+@@ -267 +268,7 @@ pub fn branch_messages(
+-            |row| row.parent_id.as_deref(),
++            |row| {
++                if stop(row) {
++                    None
++                } else {
++                    row.parent_id.as_deref()
++                }
++            },
