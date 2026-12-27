@@ -81,6 +81,27 @@ test('a side chat uses the parent history from when it was opened', async ({ pag
   expect(prompt).not.toContain('Use the cobalt model.')
 })
 
+test('a shell command can follow a branch selection immediately', async ({ orx, project, agent }) => {
+  const { session } = await orx.api<{ session: { id: string } }>('/api/chat/sessions', { projectId: project.id })
+  const chat = `/api/chat/sessions/${session.id}`
+  await orx.api(`${chat}/shell`, { command: 'echo root' })
+  await orx.api(`${chat}/shell`, { command: 'echo first' })
+  const first = (await orx.api<History>(`${chat}/messages`)).activeLeafId
+  agent.script('Create another branch.', [{ say: 'Alternative.' }])
+  await orx.api(`${chat}/fork`, { messageId: first, text: 'Create another branch.' })
+  await expect.poll(() => orx.api(chat)).toMatchObject({ session: { busy: false } })
+  const second = (await orx.api<History>(`${chat}/messages`)).activeLeafId
+  expect(second).not.toBe(first)
+  for (const id of [first, second]) {
+    const selection = await orx.api<{ activeLeafId: string }>(`${chat}/branch`, { leafId: id })
+    expect(selection.activeLeafId).toBe(id)
+    await orx.api(`${chat}/shell`, { command: 'echo next' })
+    const history = await orx.api<History>(`${chat}/messages`)
+    expect(history.messages.at(-1)?.parentId).toBe(id)
+    expect(history.activeLeafId).toBe(history.messages.at(-1)?.id)
+  }
+})
+
 test('MCP read pages backward only along the active branch', async ({ orx, project, agent }) => {
   const create = async () => (await orx.api<{ session: { id: string } }>('/api/chat/sessions', { projectId: project.id })).session.id
   const chatId = await create()

@@ -191,7 +191,7 @@ impl Chats {
         leaf_id: &str,
     ) -> Result<String> {
         let owners = self.owners;
-        let _guard = self
+        let guard = self
             .turns
             .reserve(session_id, Reserve::Turn(None))
             .await
@@ -238,6 +238,7 @@ impl Chats {
             session_id: session_id.to_string(),
             active_leaf_id: Some(tip.id.clone()),
         });
+        guard.release().await;
         self.emit_session(store.get_chat_session(session_id)?).await;
         Ok(tip.id.clone())
     }
