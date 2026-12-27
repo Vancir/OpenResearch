@@ -31,6 +31,16 @@ pub struct ReadVersion {
     changes: (i64, i64),
 }
 
+#[derive(PartialEq, Eq)]
+pub struct BranchScope(BranchSource);
+
+#[derive(PartialEq, Eq)]
+enum BranchSource {
+    #[cfg(unix)]
+    Owned(FileId),
+    Snapshot(ReadVersion),
+}
+
 pub struct Store {
     connection: u64,
     conn: RefCell<Option<SqliteConnection>>,
@@ -247,6 +257,14 @@ impl Store {
             connection: self.connection,
             changes: store_sql::change_counts(&mut self.conn())?,
         })
+    }
+
+    pub fn branch_scope(&self) -> Result<BranchScope> {
+        #[cfg(unix)]
+        if let Some(file) = self.reusable {
+            return Ok(BranchScope(BranchSource::Owned(file)));
+        }
+        Ok(BranchScope(BranchSource::Snapshot(self.read_version()?)))
     }
 
     pub fn into_conn(self) -> SqliteConnection {

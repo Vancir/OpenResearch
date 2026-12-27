@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use diesel::connection::{AnsiTransactionManager, TransactionManager};
@@ -8,22 +9,24 @@ use super::owner::is_owner;
 
 const MAX_IDLE: usize = 8;
 
+static GENERATION: AtomicU64 = AtomicU64::new(0);
 static IDLE: Mutex<Vec<Idle>> = Mutex::new(Vec::new());
 
-#[derive(Clone, Copy, PartialEq)]
-pub(super) struct FileId(u64, u64);
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct FileId(u64, u64, u64);
 
 impl FileId {
     pub(super) fn of(db: &Path) -> Option<Self> {
+        let generation = GENERATION.load(Ordering::Relaxed);
         let metadata = std::fs::metadata(db).ok()?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
-            Some(Self(metadata.dev(), metadata.ino()))
+            Some(Self(metadata.dev(), metadata.ino(), generation))
         }
         #[cfg(not(unix))]
         {
-            metadata.is_file().then_some(Self(0, 0))
+            metadata.is_file().then_some(Self(0, 0, generation))
         }
     }
 }
@@ -75,6 +78,7 @@ pub(super) fn keep(dir: PathBuf, file: FileId, mut conn: SqliteConnection, id: u
 }
 
 pub fn close_idle() {
+    GENERATION.fetch_add(1, Ordering::Relaxed);
     let closing = std::mem::take(&mut *idle());
     drop(closing);
 }
