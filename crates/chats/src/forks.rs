@@ -189,7 +189,7 @@ impl Chats {
         self: &Arc<Self>,
         session_id: &str,
         leaf_id: &str,
-    ) -> Result<()> {
+    ) -> Result<String> {
         let owners = self.owners;
         let _guard = self
             .turns
@@ -248,7 +248,7 @@ impl Chats {
             active_leaf_id: Some(tip.id.clone()),
         });
         self.emit_session(store.get_chat_session(session_id)?).await;
-        Ok(())
+        Ok(tip.id.clone())
     }
 
     pub(crate) async fn leave_branch(&self, session: &StoredChatSession) -> Result<()> {

@@ -2335,6 +2335,13 @@ pub struct SelectBranchReq {
     leaf_id: String,
 }
 
+#[derive(Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SelectedBranch {
+    ok: bool,
+    active_leaf_id: String,
+}
+
 pub struct SelectChatBranch;
 
 impl Command for SelectChatBranch {
@@ -2343,7 +2350,7 @@ impl Command for SelectChatBranch {
     const PATH: &'static str = "/api/chat/sessions/{id}/branch";
     type Path = SessionPath;
     type Input = SelectBranchReq;
-    type Output = OkReply;
+    type Output = SelectedBranch;
     type Error = ApiError;
     type Cx = Cx;
 
@@ -2351,15 +2358,18 @@ impl Command for SelectChatBranch {
         cx: Cx,
         SessionPath { id }: SessionPath,
         req: SelectBranchReq,
-    ) -> std::result::Result<OkReply, ApiError> {
+    ) -> std::result::Result<SelectedBranch, ApiError> {
         let state = cx;
         state.host.admit(Admit::DataDir)?;
-        state
+        let active_leaf_id = state
             .chat
             .select_branch(&id, &req.leaf_id)
             .await
             .map_err(bad_request)?;
-        Ok(OK)
+        Ok(SelectedBranch {
+            ok: true,
+            active_leaf_id,
+        })
     }
 }
 

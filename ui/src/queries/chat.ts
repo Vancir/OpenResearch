@@ -6,6 +6,7 @@ import type { WorkspaceClient } from "./client";
 
 import { activePath } from "../transcriptTree";
 import { LOCAL_PREFIX, outlastsNewMessage } from "./chatState";
+import type { ChatHistory } from "./chatStore";
 import { readLiveSnapshot, mergeLiveList, markLiveUpdate } from "./live";
 import { mutations } from "./mutations";
 import type { Workspace } from "../workspace";
@@ -14,6 +15,8 @@ import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 import type * as api from "../api";
 import type { ShownRun } from "../runMonitor/types";
 import type { ownTranscript } from "../chatRendering";
+
+const MAX_BRANCH_WINDOW_MESSAGES = 128;
 
 export function createChatQueries(
   client: WorkspaceClient,
@@ -77,7 +80,7 @@ export function createChatQueries(
     });
   };
 
-  type History = Awaited<ReturnType<typeof api.getChatMessages>>;
+  type History = ChatHistory;
 
   const getChatMessagesQuery = (sessionId: string, mode?: "full" | "expand" | "branch" | { before: string }) => {
     let requested = mode;
@@ -138,8 +141,13 @@ export function createChatQueries(
           return true;
         }) : retained;
         const localLeaf = request !== "branch" && !current?.needsBranch && optimistic.some((message) => message.id === current?.activeLeafId);
+        const windowLeaf = events.hasLiveFeed() && current === before && !earlier && !optimistic.length
+          && (data.branchOnly || data.hasEarlier) && data.messages.length <= MAX_BRANCH_WINDOW_MESSAGES
+          ? data.messages.find((message) => message.id === data.activeLeafId)?.id : undefined;
         return {
           ...data,
+          windowLeaf,
+          previousBranch: windowLeaf && request === "branch" && windowLeaf === before?.activeLeafId ? before.previousBranch : undefined,
           messages: optimistic.length ? [...data.messages, ...optimistic.filter((message) => !data.messages.some((row) => row.id === message.id))] : data.messages,
           activeLeafId: current && (localLeaf || (!current.activeLeafId?.startsWith(LOCAL_PREFIX) && current.activeLeafId !== before?.activeLeafId)) ? current.activeLeafId : data.activeLeafId,
         };
@@ -725,9 +733,13 @@ export const mutSelectChatBranch = mutations.define({
     const options = ws.queries.getChatMessagesQuery(sessionId);
     const before = ws.queryClient.getQueryData(options.queryKey);
     if (before?.branchOnly) {
-      onSuccess(() => {
+      onSuccess(({ activeLeafId }) => {
         const snapshot = ws.queryClient.getQueryData(options.queryKey);
         if (!snapshot || snapshot.activeLeafId !== before.activeLeafId) return;
+        if (activeLeafId && snapshot === before && activeLeafId !== snapshot.activeLeafId && ws.events.hasLiveFeed()) {
+          ws.chat.dispatchChat("", { type: "activeLeaf", sessionId, leafId: activeLeafId }, true);
+          return;
+        }
         markLiveUpdate(ws.queryClient, options.queryKey, "needsBranch");
         ws.queryClient.setQueryData(options.queryKey, { ...snapshot, needsBranch: true });
       });

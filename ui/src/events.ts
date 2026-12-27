@@ -262,6 +262,7 @@ export function createEvents(client: WorkspaceClient, machine: string) {
   }
 
   let connected = true;
+  let feedOpen = false;
   const connectionListeners = new Set<ConnectionListener>();
 
   function onConnectionChange(fn: ConnectionListener): () => void {
@@ -295,10 +296,12 @@ export function createEvents(client: WorkspaceClient, machine: string) {
         machine,
         url,
         onError() {
+          feedOpen = false;
           needsRepair = true;
           offlineTimer ??= window.setTimeout(() => setConnected(false), OFFLINE_AFTER_MS);
         },
         onOpen() {
+          feedOpen = true;
           window.clearTimeout(offlineTimer);
           offlineTimer = undefined;
           setConnected(true);
@@ -382,6 +385,7 @@ export function createEvents(client: WorkspaceClient, machine: string) {
         },
       });
       return () => {
+        feedOpen = false;
         window.clearTimeout(offlineTimer);
         close();
       };
@@ -430,6 +434,7 @@ export function createEvents(client: WorkspaceClient, machine: string) {
     onUpdateStatus,
     onConnectionChange,
     isConnected,
+    hasLiveFeed: () => feedOpen,
     useOrxEventStream,
     useOrxEvents,
     emitEntity,

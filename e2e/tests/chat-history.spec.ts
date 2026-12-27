@@ -209,6 +209,71 @@ test('a branch from older messages restores its ancestors in a window showing on
   expect(fullReads).toEqual([])
 })
 
+test('switching versions reuses one confirmed window until a live write or reconnect', async ({ page, project, agent, orx }) => {
+  await project.open(page)
+  agent.script('Choose a method.', [{ say: 'Original method.' }])
+  await send(page, 'Choose a method.')
+  const feed = page.getByRole('feed')
+  const stop = page.getByRole('button', { name: 'Stop', exact: true })
+  await expect(feed.getByText('Original method.')).toBeVisible()
+  await expect(stop).toBeHidden()
+  const chat = `/api/chat/sessions/${/\/tasks\/([^/?#]+)/.exec(page.url())![1]!}`
+  const messageId = (await orx.api<History>(`${chat}/messages`)).messages[0]!.id
+  for (let i = 0; i < 65; i++) await orx.api(`${chat}/shell`, { command: `echo result-${i}` })
+  for (const method of ['Amber', 'Cobalt']) {
+    const text = `Try ${method}.`
+    agent.script(text, [{ say: `${method} chosen.` }])
+    await orx.api(`${chat}/fork`, { messageId, text })
+    await expect(feed.getByText(`${method} chosen.`)).toBeVisible()
+    await expect(stop).toBeHidden()
+  }
+  const connection = Promise.withResolvers<() => Promise<void>>()
+  const online = Promise.withResolvers<void>()
+  await page.routeWebSocket('**/api/events/ws', async (socket) => {
+    await online.promise
+    socket.connectToServer()
+    connection.resolve(() => socket.close())
+  })
+  const reads: string[] = []
+  page.on('request', request => {
+    const path = new URL(request.url()).pathname
+    if (path === `${chat}/history` || path === `${chat}/messages`) reads.push(path)
+  })
+  await page.reload()
+  const amber = feed.getByText('Amber chosen.')
+  const cobalt = feed.getByText('Cobalt chosen.')
+  const previous = feed.getByRole('button', { name: 'Previous version' })
+  const next = feed.getByRole('button', { name: 'Next version' })
+  await expect(cobalt).toBeVisible()
+  const initialRepair = page.waitForResponse(response => new URL(response.url()).pathname === `${chat}/history`)
+  online.resolve()
+  const close = await connection.promise
+  await (await initialRepair).finished()
+  await previous.click()
+  await expect(amber).toBeVisible()
+  await expect(cobalt).toBeHidden()
+  const before = reads.length
+  await next.click()
+  await expect(cobalt).toBeVisible()
+  await previous.click()
+  await expect(amber).toBeVisible()
+  expect(reads).toHaveLength(before)
+  await orx.api(`${chat}/shell`, { command: 'echo amber-update' })
+  await expect(feed.getByText('amber-update', { exact: true })).toBeVisible()
+  await next.click()
+  await expect(cobalt).toBeVisible()
+  expect(reads.length).toBeGreaterThan(before)
+  await previous.click()
+  await expect(feed.getByText('amber-update', { exact: true })).toBeVisible()
+  const repaired = page.waitForResponse(response => new URL(response.url()).pathname === `${chat}/history`)
+  await close()
+  await (await repaired).finished()
+  const after = reads.length
+  await next.click()
+  await expect(cobalt).toBeVisible()
+  expect(reads.length).toBeGreaterThan(after)
+})
+
 test('a paged chat keeps both versions of a recent turn and restores the common history', async ({ page, project, agent, orx }) => {
   await project.open(page)
   const feed = page.getByRole('feed')

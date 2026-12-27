@@ -818,6 +818,8 @@ export type SearchScope = "chat" | "project" | "all";
 
 export type SelectBranchReq = { leafId: string };
 
+export type SelectedBranch = { ok: boolean; activeLeafId: string };
+
 export type SendChatReq = { text: string; clientTurnId?: string | null; model?: string | null; serviceTier?: string | null; permissionMode?: string | null; planMode?: boolean | null; reasoningLevel?: string | null; attachments?: AttachmentRef[]; images?: LegacyImageAttachment[]; annotations?: TextAnnotation[]; mode?: SendMode | null; afterTask?: string | null };
 
 export type SendMessageResult = { turnId: string; queued: boolean; existing: boolean };
@@ -1444,7 +1446,7 @@ export interface Commands {
   "chats.selectBranch": {
     params: SessionPath;
     input: SelectBranchReq;
-    output: OkReply;
+    output: SelectedBranch;
     error: ApiError;
   };
   "chats.send": {
