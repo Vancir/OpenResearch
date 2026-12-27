@@ -1,4 +1,4 @@
-import {order,arms,durations} from './interleave.mjs'
+import {order,arms,durations,histories} from './interleave.mjs'
 import {clock,origin,timeline} from './timeline.mjs'
 import {answer,checkCards,race,seedDialogue,interrupted} from './cards.mjs'
 import {resolve} from 'node:path'
@@ -47,12 +47,14 @@ async function idle(path){
 let project
 const create=async()=>root+(await orx.api('/api/chat/sessions',{projectId:project.id})).session.id
 const metrics={}
-const totalTurns=rounds*16
+const totalTurns=rounds*24
 const reply='A reply with the word prompt.'
 function record(step,row){
  console.log(small?'SMOKE_TURN':'TURN',JSON.stringify(row))
  const m={}
  for(const field of ['prompt','book','throughLaunch','finish']){
+  if(field==='throughLaunch'&&row.mode!=='warm')continue
+  if(field==='finish'&&(row.mode!=='warm'||!['wide','split'].includes(row.name)))continue
   const id=[row.name,row.mode,field].join('_')
   const metric=row.key+'_'+id
   assert(Number.isFinite(row[field])&&row[field]>=0)
@@ -64,34 +66,52 @@ function record(step,row){
 }
 async function seed(name,count,width,index){
  const path=await create()
- const dialogue=name==='cards'
- const expected=dialogue?await seedDialogue({orx,path,agent,count,width,index,report,idle}):[]
- if(!dialogue)for(let i=1;i<=count;i++){
-  await orx.api(path+'/shell',{command:"printf '%0"+width+"d' "+i})
-  if(i%32===0||i===count)report({step:index*count+i})
+ const dialogue=['cards','dialogue'].includes(name)
+ const long=['thin','wide','split'].includes(name)
+ const batches=long?(small?2:16):1
+ const expected=dialogue?await seedDialogue({orx,path,agent,count,width,index,report,idle,permissions:name==='cards'}):[]
+ const offset=statSync(orx.log).size
+ let commands=0
+ for(let batch=1;batch<=batches;batch++){
+  const until=dialogue?0:name==='split'?count*batch/batches:batch===batches?count:0
+  assert(Number.isInteger(until))
+  while(commands<until){
+   const i=++commands
+   await orx.api(path+'/shell',{command:"printf '%0"+width+"d' "+i})
+   if(i%32===0||i===count)report({step:index*count+i})
+  }
+  const text=batch===batches?'Initial trial.':'Checkpoint '+batch+'.'
+  agent.script(text,[{say:reply}])
+  await orx.api(path+'/message',{text})
+  await idle(path)
  }
- const text='Initial trial.'
- agent.script(text,[{say:reply}])
- await orx.api(path+'/message',{text})
+ const sizes=await trace(offset,'STORED_INPUT '+path.slice(root.length)+' ',batches)
+ assert.equal(sizes.length,batches)
+ if(long){
+  assert.equal(sizes.filter(x=>x>Math.max(64,width*count/batches)).length,name==='split'?batches:1)
+  assert(Math.max(...sizes)>width*count/(name==='split'?batches:1))
+ }
  const {activeLeafId,harness,nativeConfiguration}=await idle(path)
  assert(harness.startsWith('acp:')&&nativeConfiguration.sessionId)
  const {messages}=await orx.api(path+'/messages')
- assert.equal(messages.length,count+2)
+ const initial=count+2*batches
+ assert.equal(messages.length,initial)
  assert.equal(messages.at(-1).id,activeLeafId)
  assert.equal(messages.at(-1).role,'assistant')
  assert(JSON.stringify(messages.at(-1).parts).includes(reply))
  const bytes=Buffer.byteLength(JSON.stringify(messages))
  assert(bytes>(dialogue?count/2:count)*width)
  checkCards(messages,expected)
- console.log('SEED',JSON.stringify({name,index,count,width,bytes,cards:expected.length}))
- return {path,native:nativeConfiguration.sessionId,index,refs:[],expected}
+ const totalInput=sizes.reduce((a,b)=>a+b,0),maxInput=Math.max(...sizes)
+ console.log('SEED',JSON.stringify({name,index,count,width,bytes,cards:expected.length,sizes,initial,totalInput,maxInput}))
+ return {path,native:nativeConfiguration.sessionId,index,refs:[],expected,initial,totalInput,maxInput,bytes}
 }
 async function visit(fixture,name,key,j,previous){
  const {path,native,index}=fixture
  const mode=previous?'warm':'cold'
  const id=path.slice(root.length)
  const token=[name,key,j,mode].join('-')
- const text='Collect '+name+' '+j+' '+mode+'.'
+ const text='Collect '+(['split','wide','thin'].includes(name)?'history':name)+' '+j+' '+mode+'.'
  const off=statSync(orx.log).size,agentOff=statSync(orx.agentLog).size
  const ask=name==='cards'&&mode==='warm'
  agent.script(text,[{hold:token},...(ask?[{permission:text}]:[]),{say:reply}])
@@ -136,7 +156,17 @@ async function visit(fixture,name,key,j,previous){
  const files=await single('FILES'),admit=await single('ADMIT')
  assert(timing.submit<=admit[0]&&admit.at(-1)<=timing.released)
  assert(before<=files[0]&&files.at(-1)<=after)
+ const dbStart=await single('DB_START'),dbLaunch=await single('DB_LAUNCH'),dbClient=await single('DB_CLIENT')
+ const delta=(a,b)=>b.map((v,i)=>v-a[i])
+ const dbBefore=delta(dbStart,dbLaunch),dbAfter=delta(dbLaunch,dbClient)
+ assert([...dbBefore,...dbAfter].every(n=>Number.isSafeInteger(n)&&n>=0))
+ const [queries,sqlNs,fullTurns,inputBytes]=delta(dbStart,dbClient)
+ const replies=server.filter(s=>s.startsWith('REPLIES '+id+' ')).map(s=>JSON.parse(s.slice(('REPLIES '+id+' ').length)))
+ const checkMs=replies.reduce((ms,[a,b])=>ms+(b-a)/1e6,0)
+ const preparedBytes=await single('STORED_INPUT')
+ assert.equal(preparedBytes,Buffer.byteLength(input[0].text))
  const breakdown={
+  dbBefore,dbAfter,queries,sqlMs:sqlNs/1e6,fullTurns,inputBytes,replies,checkMs,preparedBytes,
   ...durations(files,['checkout','render','lockWait','playbook','install','exclude']),
   ...durations([timing.submit,...admit,timing.released],['prepare','session','input','context','reserve','appendCommit','touch','announce','launch']),
   lockHold:(files.at(-1)-files[3])/1e6,files,admit
@@ -163,11 +193,20 @@ async function compare(cases){
   report({phase:'fill_'+name,step:0,of:count*2,unit:'messages'})
   c.sessions=[await seed(name,count,width,0),await seed(name,count,width,1)]
  }
+ const wide=cases.find(c=>c.name==='wide').sessions
+ const split=cases.find(c=>c.name==='split').sessions
+ for(const [i,a] of wide.entries()){
+  const b=split[i]
+  assert.equal(a.initial,b.initial)
+  assert(Math.abs(a.bytes-b.bytes)/a.bytes<0.01)
+  assert(Math.abs(a.totalInput-b.totalInput)/a.totalInput<0.01)
+  assert(a.maxInput/b.maxInput>(small?1.8:15))
+ }
  report({phase:'measure',step:0,of:totalTurns,unit:'turns'})
  let step=0
- for(let j=0;j<rounds;j++)for(const {name,sessions} of order(j,cases)){
+ for(let j=0;j<rounds;j++)for(const {name,sessions} of histories(j,cases)){
   const digests={}
-  for(const key of arms(j)){
+  for(const key of arms(j+Math.floor(j/6))){
    const index=(Math.floor(j/2)+Number(key==='next'))%2
    console.log('BEGIN',name,j,key,index)
    await orx.restart('SIGTERM',{binary:paths[key]})
@@ -183,12 +222,12 @@ async function compare(cases){
   }
  }
  assert.equal(step,totalTurns)
- for(const {sessions,count} of cases)for(const {path,refs,expected} of sessions){
+ for(const {sessions} of cases)for(const {path,refs,expected,initial} of sessions){
   const {messages}=await orx.api(path+'/messages')
-  assert.equal(messages.length,count+2+4*rounds)
-  assert.deepEqual(messages.slice(count+2).filter(m=>m.role==='user').map(m=>m.id.slice(0,12)),refs)
+  assert.equal(messages.length,initial+4*rounds)
+  assert.deepEqual(messages.slice(initial).filter(m=>m.role==='user').map(m=>m.id.slice(0,12)),refs)
   checkCards(messages,expected)
-  const responses=messages.slice(count).filter(m=>m.role==='assistant')
+  const responses=messages.slice(initial-2).filter(m=>m.role==='assistant')
   assert.equal(responses.length,1+2*rounds)
   for(const m of responses)assert(JSON.stringify(m.parts).includes(reply))
  }
@@ -203,8 +242,10 @@ try{
  await compare([
   {name:'short',count:small?1:16,width:8},
   {name:'cards',count:small?8:256,width:15000},
-  {name:'thin',count:small?2:4096,width:8},
-  {name:'wide',count:small?3:4096,width:15000}
+  {name:'dialogue',count:small?8:256,width:15000},
+  {name:'thin',count:small?4:4096,width:8},
+  {name:'wide',count:small?4:4096,width:15000},
+  {name:'split',count:small?4:4096,width:15000}
  ])
  report({phase:'pair',step:0,of:rounds*2,unit:'pairs'})
  const dual=await Promise.all(['left','right'].map(name=>seed(name,0,0,0)))

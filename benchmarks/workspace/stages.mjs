@@ -86,3 +86,71 @@ if part.prompt.as_ref().and_then(|p| p.header.as_deref())==Some("Interrupted wor
     eprintln!("NESTED_OK {}",self.session_id);
 }
 `+fixture)
+
+appendFileSync('crates/system/src/clock.rs',`
+pub mod bench_reads {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    pub static QUERIES: AtomicU64=AtomicU64::new(0);
+    pub static SQL: AtomicU64=AtomicU64::new(0);
+    pub static TURNS: AtomicU64=AtomicU64::new(0);
+    pub static BYTES: AtomicU64=AtomicU64::new(0);
+    pub fn snapshot() -> [u64;4] {
+        [QUERIES.load(Relaxed),SQL.load(Relaxed),TURNS.load(Relaxed),BYTES.load(Relaxed)]
+    }
+}
+`)
+const store='crates/store/src/open.rs'
+const configured='store_sql::configure(&mut conn, BUSY_TIMEOUT)'
+replace(store,configured,`
+    use diesel::connection::{Connection,InstrumentationEvent};
+    use std::sync::atomic::Ordering::Relaxed;
+    let mut begin=None;
+    conn.set_instrumentation(move |event: InstrumentationEvent<'_>| match event {
+        InstrumentationEvent::StartQuery{..}=>begin=Some(std::time::Instant::now()),
+        InstrumentationEvent::FinishQuery{..}=>{
+            if let Some(t)=begin.take(){
+                system::clock::bench_reads::SQL.fetch_add(t.elapsed().as_nanos() as u64,Relaxed);
+                system::clock::bench_reads::QUERIES.fetch_add(1,Relaxed);
+            }
+        }
+        _=>{}
+    });
+    `+configured)
+const turns='crates/turns/src/db/turns.rs'
+const field='pub prepared_input: String,'
+replace(turns,field,'#[diesel(deserialize_as=MeasuredInput)]\n    '+field)
+appendFileSync(turns,`
+#[derive(diesel::deserialize::FromSqlRow)]
+pub struct MeasuredInput(String);
+impl diesel::deserialize::FromSql<Text,diesel::sqlite::Sqlite> for MeasuredInput {
+    fn from_sql(value: <diesel::sqlite::Sqlite as diesel::backend::Backend>::RawValue<'_>) -> diesel::deserialize::Result<Self> {
+        use std::sync::atomic::Ordering::Relaxed;
+        let text=<String as diesel::deserialize::FromSql<Text,diesel::sqlite::Sqlite>>::from_sql(value)?;
+        system::clock::bench_reads::TURNS.fetch_add(1,Relaxed);
+        system::clock::bench_reads::BYTES.fetch_add(text.len() as u64,Relaxed);
+        Ok(Self(text))
+    }
+}
+impl From<MeasuredInput> for String {
+    fn from(input:MeasuredInput)->String {input.0}
+}
+`)
+const check='unconfirmed.insert(turns::db::unconfirmed_chat_replies(store, &session.id)?)'
+replace('crates/chats/src/handoff.rs',check,`{
+    let start=system::clock::handoff_ns();
+    let rows=turns::db::unconfirmed_chat_replies(store,&session.id)?;
+    let stop=system::clock::handoff_ns();
+    if matches!(scan,Scan::Position) {
+        eprintln!("REPLIES {} [{},{},{}]",session.id,start,stop,rows.len());
+    }
+    unconfirmed.insert(rows)
+}`)
+const state='let prepared = handoff::prepare_context(owners, &store, &session, &turn, workspace);'
+replace('crates/chats/src/lib.rs',state,`eprintln!("STORED_INPUT {} {}",session_id,turn.prepared_input.len());
+        `+state)
+function snapshot(path,anchor,tag,id){
+ replace(path,anchor,'eprintln!("DB_'+tag+' {} {:?}",'+id+',system::clock::bench_reads::snapshot()); '+anchor)
+}
+snapshot('crates/chats/src/commands/mod.rs',submit,'START','id')
+snapshot('crates/chats/src/lib.rs',launched,'LAUNCH','session_id')
+snapshot(driver,get,'CLIENT','ctx.session_id')

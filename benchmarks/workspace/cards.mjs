@@ -46,11 +46,11 @@ export async function answer(orx,path,title,approve){
  throw Error('missing permission '+title)
 }
 
-export async function seedDialogue({orx,path,agent,count,width,index,report,idle}){
+export async function seedDialogue({orx,path,agent,count,width,index,report,idle,permissions}){
  const expected=[]
  for(let i=0;i<count/2;i++){
   const text='Prepare sample '+i+'.',title='Check fixture '+i
-  const ask=i%2===0
+  const ask=permissions&&i%2===0
   const say='Sample '+i+' '+(i%4===1?'prompt ':'')+'x'.repeat(width)
   agent.script(text,[...(ask?[{permission:title}]:[]),{say}])
   await orx.api(path+'/message',{text})

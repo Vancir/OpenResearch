@@ -15,3 +15,7 @@ export function durations(stamps,names){
  })
  return result
 }
+export function histories(j,cases){
+ if(cases.length!==6)throw Error('expected six workloads')
+ return [0,1,5,2,4,3].map(i=>cases[(j+i)%6])
+}
