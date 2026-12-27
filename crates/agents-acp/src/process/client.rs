@@ -33,7 +33,8 @@ fn exited(method: &str) -> agent_client_protocol::Error {
 }
 
 pub enum Stop {
-    Shutdown(bool),
+    Shutdown,
+    Idle,
     Failure(String),
 }
 
@@ -508,7 +509,7 @@ impl Client {
     }
 
     pub async fn shutdown(&self) {
-        self.end(Stop::Shutdown(false)).await;
+        self.end(Stop::Shutdown).await;
     }
 
     pub async fn end(&self, stop: Stop) -> String {
@@ -516,8 +517,14 @@ impl Client {
             self.wire.keeper.detach();
             return format!("orx restarted while {} was working.", self.launch.name);
         }
-        self.cancel();
-        if let Some(sender) = self.stop.lock().unwrap().take() {
+        let sender = self.stop.lock().unwrap().take();
+        if let Some(sender) = sender {
+            if matches!(stop, Stop::Idle) {
+                self.wire
+                    .close_after_cancel
+                    .store(true, std::sync::atomic::Ordering::Release);
+            }
+            self.cancel();
             let _ = sender.send(stop);
         }
         self.connection_error().await.to_string()

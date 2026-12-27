@@ -304,7 +304,7 @@ impl Host {
                 }
             })
             .for_each_concurrent(4, |(saved, client)| async move {
-                client.end(Stop::Shutdown(true)).await;
+                client.end(Stop::Idle).await;
                 drop(saved);
             })
             .await;
