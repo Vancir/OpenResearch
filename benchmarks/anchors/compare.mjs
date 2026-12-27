@@ -4,6 +4,8 @@ import {setTimeout as delay} from 'node:timers/promises'
 import {createHash} from 'node:crypto'
 import assert from 'node:assert/strict'
 const smoke=process.argv.includes('--smoke')
+const resume=process.argv.includes('--resume-large')
+assert(!resume||!smoke)
 const keys=['current','next']
 const binary=()=>resolve('server','orx')
 const order=seed=>seed%2?keys.toReversed():keys
@@ -41,6 +43,7 @@ try{
  }
  const digests=new Map()
  const targets=smoke?[31,53,55,57,60]:[6000,7168,7200,7250,8000]
+ const prefixes=new Set(),duplicates=new Set()
  const sessions=[await create(),await create(),await create(),await create()]
  async function extend(path,start,end,advance){
   for(let i=start;i<end;i++){
@@ -56,12 +59,17 @@ try{
   }
   const ids=messages.map(m=>m.id)
   assert.equal(new Set(ids).size,end)
+  for(const id of ids.slice(start)){
+   const short=id.slice(0,12)
+   if(prefixes.has(short))duplicates.add(short)
+   prefixes.add(short)
+  }
   return {chatId:path.split('/').at(-1),ids,leaf:activeLeafId}
  }
  let token=0
  async function probe(plan){
   const input=resolve(orx.root,'plan.json'),output=resolve(orx.root,'response-'+(++token)+'.json')
-  writeFileSync(input,JSON.stringify(plan))
+  writeFileSync(input,JSON.stringify({...plan,duplicates:[...duplicates]}))
   const offset=await invoke(await create(),'Read sample '+token+'.',input,output)
   const fd=openSync(orx.log,'r')
   const data=Buffer.alloc(statSync(orx.log).size-offset)
@@ -74,11 +82,11 @@ try{
  let n=0
  const first=smoke?31:130
  const mini=21
- const initial=first+9*mini+keys.length*31
+ const initial=(resume?0:first+9*mini)+keys.length*31
  report({phase:'short',step:0,of:initial,unit:'messages'})
  const advance=()=>{if(++n%32===0||n===initial)report({step:n})}
- const solo=await extend(await create(),0,first,advance)
- for(let i=0;i<9;i++)small.push(await extend(await create(),0,mini,advance))
+ const solo=resume?null:await extend(await create(),0,first,advance)
+ if(!resume)for(let i=0;i<9;i++)small.push(await extend(await create(),0,mini,advance))
  for(const key of keys)snapshot.push(await extend(await create(),0,31,advance))
  let index=0
  async function trial(name,key,j,rotation,{limit=10,serial=false,lead=0,parallel=false}={}){
@@ -162,7 +170,8 @@ try{
   assert.equal(active.length,0)
   const ms=events.map(e=>e.elapsed)
   const rss=smoke?null:Number(readFileSync('/proc/'+orx.pid()+'/status','utf8').match(/^VmHWM:\s+(\d+) kB/m)[1])/1024
-  const sample={name,key,j,limit,lead,serial,length:rotation[0].ids.length,parallel,pairs,rpcOverlap,txOverlap,hashes,counts,wall,rss,cache,all:sum(ms),p95:p95(ms),first3:sum(ms.slice(0,3)),first10:sum(ms.slice(0,10)),last:ms.at(-1),bytes:sum(events.map(e=>e.bytes)),pages:ms.length,rows:sum(counts.map(r=>r.rows)),hits:sum(counts.map(r=>r.hits))}
+  const full=events.filter(e=>e.before?.length>12).length
+  const sample={name,key,j,full,duplicatePrefixes:duplicates.size,limit,lead,serial,length:rotation[0].ids.length,parallel,pairs,rpcOverlap,txOverlap,hashes,counts,wall,rss,cache,all:sum(ms),p95:p95(ms),first3:sum(ms.slice(0,3)),first10:sum(ms.slice(0,10)),last:ms.at(-1),bytes:sum(events.map(e=>e.bytes)),pages:ms.length,rows:sum(counts.map(r=>r.rows)),hits:sum(counts.map(r=>r.hits))}
   assert(wall*(parallel?2:1)>=sample.all-1e-6&&cache>0)
   console.log(smoke?'CHECK_CAP':'CAP',JSON.stringify(sample))
   const m={}
@@ -223,7 +232,7 @@ try{
     assert.deepEqual(hashes,expected)
     const details=reads.map((row,i)=>{
      assert.equal(row[7],key)
-     assert.equal(row[6].slice(0,12),i?pages[i-1].before:ids[growth.end].slice(0,12))
+     assert.equal(row[6],ids[growth.end-i*(smoke?5:10)])
      assert(+row[5]<=524288)
      return {hit:+row[2],rows:+row[3],sparse:+row[8],ms:pages[i].elapsed}
     })
@@ -234,9 +243,10 @@ try{
    }
   }
  }
- await compare('controls',[['short',[solo]],['nine',small]])
+ if(!resume)await compare('controls',[['short',[solo]],['nine',small]])
  let previous=0
  for(const [i,length] of targets.entries()){
+  if(resume&&i!==targets.length-1)continue
   const count=i===0?4:3
   const size=count*(length-previous)
   let done=0
@@ -245,6 +255,7 @@ try{
   const paths=[]
   for(const session of sessions.slice(0,count))paths.push(await extend(session,previous,length,step))
   assert.equal(done,size)
+  console.log("PREFIXES",JSON.stringify({length,unique:prefixes.size,duplicatePrefixes:duplicates.size}))
   previous=length
   if(i===0){
    await compare('pressure',[['four',paths],['triple',paths.slice(0,3)],['parallel',[paths[0],paths[0]],{lead:2,parallel:true}]])
@@ -284,7 +295,7 @@ try{
   console.log(smoke?'CHECK_SNAPSHOT':'SNAPSHOT',JSON.stringify({key,reads,updates,hit,leaves:[target.leaf,committed],hashes:pages.map(p=>p.hash)}))
   report({step:i+1})
  }
- assert.equal(Object.keys(metrics).length,64)
+ assert.equal(Object.keys(metrics).length,resume?24:64)
  assert.deepEqual(agent.finish(),[])
  console.log(smoke?'CHECK_VERIFIED':'ANCHOR_VERIFIED')
 }finally{

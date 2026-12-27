@@ -5,8 +5,10 @@ import {existsSync,readFileSync,writeFileSync} from 'node:fs'
 import {setTimeout as delay} from 'node:timers/promises'
 import assert from 'node:assert/strict'
 import {once} from 'node:events'
+import {checkCursor,verifyPage} from './cursors.mjs'
 const [input,output]=process.argv.slice(2)
-const {chatId,ids,url,limit,rotation,serial,lead,parallel,gate,leaf,growth}=JSON.parse(readFileSync(input))
+const {chatId,ids,url,limit,rotation,serial,lead,parallel,gate,leaf,growth,duplicates}=JSON.parse(readFileSync(input))
+const collisions=new Set(duplicates)
 const hash=value=>createHash('sha256').update(value).digest('hex')
 function connect(){
 const child=spawn('orx',['mcp'],{stdio:['pipe','pipe','inherit']})
@@ -40,18 +42,11 @@ const clients=Array.from({length:parallel?2:1},connect)
 const results=[]
 async function next(session,list,end,record,index=0,seed){
  const before=seed===null?undefined:seed??record.at(-1)?.before
- assert.equal(before,list[end]?.slice(0,12))
+ checkCursor(before,list[end],collisions)
  const {result,elapsed,start:sent,end:received}=await clients[index].page(before,session)
  const text=result.content[0].text
- const refs=Array.from(text.matchAll(/^(msg_[a-f0-9]{8}) /gm),m=>m[1])
- const start=Math.max(0,end-limit)
- assert.deepEqual(refs,list.slice(start,end).map(id=>id.slice(0,12)))
- const cursor=text.match(/Older messages: .read (\{[^\n]+\}).\.$/)
- if(start){
-  assert(cursor)
-  assert.deepEqual(JSON.parse(cursor[1]),{before:refs[0],limit})
- }else assert.equal(cursor,null)
- record.push({elapsed,start:sent,end:received,hash:hash(text),bytes:Buffer.byteLength(text),rows:refs.length,before:cursor?JSON.parse(cursor[1]).before:undefined})
+ const {start,rows,before:cursor}=verifyPage(text,list,end,limit,collisions)
+ record.push({elapsed,start:sent,end:received,hash:hash(text),bytes:Buffer.byteLength(text),rows,before:cursor})
  return start
 }
 try{
@@ -63,7 +58,10 @@ try{
    const response=await fetch(route+'/'+path,{method:'POST',headers,body:JSON.stringify(body)})
    assert.equal(response.status,200,await response.text())
   }
-  const seed=(chat,list,rows,offset=growth.end)=>next(chat,list,offset,rows,0,list[offset].slice(0,12))
+  const seed=(chat,list,rows,offset=growth.end)=>{
+   const id=list[offset],short=id.slice(0,12)
+   return next(chat,list,offset,rows,0,collisions.has(short)?id:short)
+  }
   let end=await seed(chatId,ids,results)
   for(const other of growth.others)await seed(other.chatId,other.ids,[])
   const updates=[]

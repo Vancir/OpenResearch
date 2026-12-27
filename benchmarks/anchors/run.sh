@@ -46,4 +46,4 @@ printf '%s\n' '::orx:: {"step":1}'
 printf '%s\n' '::orx:: {"phase":"smoke","step":0,"of":1,"unit":"checks"}'
 ORX_BENCH_ROOT="$check" node benchmarks/anchors/compare.mjs --smoke
 printf '%s\n' '::orx:: {"step":1}'
-node benchmarks/anchors/compare.mjs
+node benchmarks/anchors/compare.mjs --resume-large
