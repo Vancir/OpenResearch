@@ -27,6 +27,7 @@ pub fn write_executable(
     let written = write(&mut input);
     // Half-close also sends EOF when a sibling fork inherited the socket.
     let closed = input.shutdown(Shutdown::Write);
+    drop(input);
     let output = writer.wait_with_output()?;
     if !output.status.success() {
         let detail = String::from_utf8_lossy(&output.stderr);
