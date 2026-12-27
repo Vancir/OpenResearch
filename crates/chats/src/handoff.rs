@@ -416,21 +416,27 @@ fn context_history(
 type Workspace = Option<(std::path::PathBuf, String)>;
 
 pub async fn collect_workspace(root: std::path::PathBuf, created_at: i64) -> Result<Workspace> {
-    let workspace = tokio::task::spawn_blocking(move || {
-        let text = worktree_state(&root, created_at);
-        (root, text)
-    })
-    .await?;
-    Ok(Some(workspace))
+    let cwd = projects::git::Repo::open(&root);
+    let files = tokio::task::spawn_blocking(move || cwd.changed_files("HEAD"));
+    let cwd = projects::git::Repo::open(&root);
+    let head =
+        tokio::task::spawn_blocking(move || (cwd.current_branch(), cwd.commits(None, "HEAD", 15)));
+    let (files, (branch, commits)) = tokio::try_join!(files, head)?;
+    let text = worktree_state(&root, created_at, branch, files, commits);
+    Ok(Some((root, text)))
 }
 
-fn worktree_state(root: &std::path::Path, created_at: i64) -> String {
+fn worktree_state(
+    root: &std::path::Path,
+    created_at: i64,
+    branch: Option<String>,
+    files: Result<Vec<projects::git::ChangedFile>>,
+    commits: Result<Vec<projects::git::CommitInfo>>,
+) -> String {
     let mut state = String::new();
-    let cwd = projects::git::Repo::open(root);
-    let _ = writeln!(state, "Worktree: {}", cwd.path().display());
-    let branch = cwd.current_branch();
+    let _ = writeln!(state, "Worktree: {}", root.display());
     let _ = writeln!(state, "Branch: {}", branch.as_deref().unwrap_or("detached"));
-    if let Ok(files) = cwd.changed_files("HEAD") {
+    if let Ok(files) = files {
         let _ = writeln!(
             state,
             "Uncommitted files: {}",
@@ -442,7 +448,7 @@ fn worktree_state(root: &std::path::Path, created_at: i64) -> String {
                 .join(", ")
         );
     }
-    if let Ok(commits) = cwd.commits(None, "HEAD", 15) {
+    if let Ok(commits) = commits {
         for commit in commits
             .iter()
             .filter(|commit| commit.committed_at * 1000 >= created_at)
@@ -508,7 +514,14 @@ fn context(
                 .as_ref()
                 .is_none_or(|(root, _)| root != &checkout.root)
             {
-                let text = worktree_state(&checkout.root, session.created_at);
+                let cwd = projects::git::Repo::open(&checkout.root);
+                let text = worktree_state(
+                    &checkout.root,
+                    session.created_at,
+                    cwd.current_branch(),
+                    cwd.changed_files("HEAD"),
+                    cwd.commits(None, "HEAD", 15),
+                );
                 *workspace = Some((checkout.root, text));
             }
             if let Some((_, text)) = workspace {

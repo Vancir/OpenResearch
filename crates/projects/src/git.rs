@@ -1956,6 +1956,11 @@ impl Repo {
 
     pub fn commits(&self, base: Option<&str>, head: &str, limit: usize) -> Result<Vec<CommitInfo>> {
         let repo = self.0.as_path();
+        if base.is_none() && head == "HEAD" {
+            if let Ok(commits) = self.commit_log(head, limit) {
+                return Ok(commits);
+            }
+        }
         let range = match base {
             Some(base) => {
                 let base = resolve_commitish(repo, base)?;
@@ -1964,14 +1969,18 @@ impl Repo {
             }
             None => resolve_commitish(repo, head)?,
         };
+        self.commit_log(&range, limit)
+    }
+
+    fn commit_log(&self, range: &str, limit: usize) -> Result<Vec<CommitInfo>> {
         let out = git(
-            Some(repo),
+            Some(self.path()),
             &[
                 "log",
                 "--format=%H%x1f%s%x1f%ct",
                 "-n",
                 &limit.to_string(),
-                &range,
+                range,
             ],
         )?;
         Ok(parse_commit_lines(&out))
