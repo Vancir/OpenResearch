@@ -18,6 +18,9 @@ const sample=`    let start = std::time::Instant::now();
 const record=`    })();
     let total = start.elapsed().as_nanos();
     let meta = if body == 0 { total } else { meta };
+    if let Ok(Some(context)) = &result {
+        eprintln!("RAW_INDEX {} {}",session.id,serde_json::to_string(context)?);
+    }
     eprintln!("HANDOFF {} {} {} {} {}",session.id,leaf,meta,body,total);
     result`
 const check=source.slice(pre,begin)

@@ -14,17 +14,54 @@ const agent=await startAgentScripts(), outside=await startOutside()
 const hash=data=>createHash('sha256').update(data).digest('hex')
 const report=data=>console.log('::orx:: '+JSON.stringify(data))
 const rounds=small?1:12
-const counts=small?[6,130]:[6,130,1024,1500,4096]
+const counts=small?[6,130]:[1500,4096]
 const median=values=>{const sorted=values.toSorted((a,b)=>a-b);return (sorted[Math.floor(values.length/2)]+sorted[Math.ceil(values.length/2)-1])/2}
-async function stages(id,leaf) {
+function verifyContext(raw,delivered,truth){
+ const marker='\n… [read this message by ref for the rest] …\n'
+ const byId=new Map(truth.messages.map(m=>[m.id,m]))
+ const users=[]
+ const seen=new Set()
+ for(let id=truth.activeLeafId;id;){
+  assert(!seen.has(id))
+  seen.add(id)
+  const message=byId.get(id)
+  assert(message)
+  if(message.role==='user')users.push(id.slice(0,12))
+  id=message.parentId
+ }
+ assert.equal(seen.size,truth.messages.length-2)
+ if(truth.messages.length===1500){
+  const label='User request refs (read each for the original words):\n'
+  const refs=users.reverse().join(' ')
+  assert(raw.endsWith(label+refs+'\n</orx-side-chat-context>'))
+  assert(delivered.includes(label))
+  const pieces=delivered.split(marker)
+  assert.equal(pieces.length,2)
+  const [head,tail]=pieces
+  assert(head.includes(refs.slice(0,256)) && raw.startsWith(head))
+  assert(tail.includes(refs.slice(-256)) && raw.endsWith(tail))
+  assert(Buffer.byteLength(delivered)<=8000)
+ }else{
+  assert.equal(truth.messages.length,4096)
+  assert(raw.includes('keep paging backward') && raw.includes(truth.activeLeafId.slice(0,12)))
+  assert.equal(raw,delivered)
+ }
+ return {rawHash:hash(raw),rawBytes:Buffer.byteLength(raw),sentBytes:Buffer.byteLength(delivered)}
+}
+async function stages(id,truth,delivered) {
  if(small)return {}
  for(let n=0;n<50;n++){
-  const lines=readFileSync(orx.log,'utf8').split('\n').filter(line=>line.startsWith('HANDOFF '+id+' '))
+  const log=readFileSync(orx.log,'utf8').split('\n')
+  const lines=log.filter(line=>line.startsWith('HANDOFF '+id+' '))
   if(lines.length){
    const [, , actual,meta,body,total]=lines[0].split(' ')
-   assert.equal(actual,leaf)
+   assert.equal(actual,truth.activeLeafId)
+   const prefix='RAW_INDEX '+id+' '
+   const raw=log.find(line=>line.startsWith(prefix))
+   assert(raw)
+   const proof=verifyContext(JSON.parse(raw.slice(prefix.length)),delivered,truth)
    assert(Number(total)>=Number(meta)+Number(body))
-   return {meta:Number(meta)/1e6,body:Number(body)/1e6,render:(total-meta-body)/1e6,prep:Number(total)/1e6,calls:lines.length}
+   return {...proof,meta:Number(meta)/1e6,body:Number(body)/1e6,render:(total-meta-body)/1e6,prep:Number(total)/1e6,calls:lines.length}
   }
   await delay(10)
  }
@@ -80,7 +117,7 @@ try{
   const digest=hash(JSON.stringify(truth.messages))
   console.log('TREE',JSON.stringify({count,digest,bytes:Buffer.byteLength(JSON.stringify(truth))}))
   report({phase:'side'+count,step:0,of:2*rounds,unit:'visits'})
-  let step=0,context
+  let step=0,context,rawHash
   for(let j=0;j<rounds;j++){
    for(const key of j%2?['next','base']:['base','next']){
     await orx.restart('SIGTERM',{binary:paths[key]})
@@ -105,14 +142,10 @@ try{
     const lines=readFileSync(orx.agentLog,'utf8').split('\n').filter(line=>line.includes('session/prompt')&&line.includes(text))
     const snapshots=lines.flatMap(line=>line.match(/<orx-side-chat-context>.*?<\/orx-side-chat-context>/g)??[])
     assert.equal(snapshots.length,1)
-    const snapshot=snapshots[0]
+    const snapshot=JSON.parse('"'+snapshots[0]+'"')
     assert(!snapshot.includes('Hidden answer.')&&!snapshot.includes('Discard this question.'))
     if(count===6||count===130){
       for(const token of ['初始样本','Attachment:','curve.png','Amber was stable.','Which curve won?','Amber won.','latest answer'])assert(snapshot.includes(token),token)
-    }
-    if(count===1500){
-      const refs=truth.messages.filter((m,i)=>m.role==='user'&&i!==2).map(m=>m.id.slice(0,12)).join(' ')
-      assert(snapshot.includes('User request refs')&&snapshot.includes(refs))
     }
     if(count===4096)assert(snapshot.includes('keep paging backward')&&snapshot.includes(truth.activeLeafId.slice(0,12)))
     context??=hash(snapshots.join(''))
@@ -123,8 +156,10 @@ try{
      assert(attempt<1000)
      await delay(20)
     }
-    const timing=await stages(timed.id,truth.activeLeafId)
+    const timing=await stages(timed.id,truth,snapshot)
     if(!small){
+     rawHash??=timing.rawHash
+     assert.equal(timing.rawHash,rawHash)
      if(key==='next'&&count>=1500)assert.equal(timing.body,0)
      else assert(timing.body>0)
     }
