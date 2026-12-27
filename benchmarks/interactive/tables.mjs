@@ -106,7 +106,7 @@ try{
     const trial={j,key,...fixture,...await visit(url,fixture)}
     console.log('CSV',JSON.stringify(trial))
     const m={}
-    for(const metric of ['open','horizontal','vertical','diagonal','cells']){
+    for(const metric of ['open','horizontal','vertical','diagonal']){
      const id=key+'_'+fixture.name+'_'+metric
      const values=samples[id]??=[]
      values.push(trial[metric])

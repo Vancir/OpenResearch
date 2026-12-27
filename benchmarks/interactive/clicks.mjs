@@ -278,7 +278,7 @@ try{
     const row={j,key,scope,trials,back:trials[1].ms,tail:trials.reduce((n,r)=>n+r.tail,0),first:trials[0].ms,repeat:trials[2].ms,sum:trials.reduce((n,r)=>n+r.ms,0),requests:trials.reduce((n,r)=>n+r.reads.length,0),bytes:trials.reduce((n,r)=>n+r.bytes,0)}
     console.log('SWITCH',JSON.stringify(row))
     const m={}
-    for(const metric of ['first','back','repeat','sum','tail','requests','bytes']){
+    for(const metric of scope==='button'?['repeat','sum','tail','bytes']:['back','sum']){
      const id=key+'_'+scope+'_'+metric
      const values=acc[id]??=[]
      values.push(row[metric])
