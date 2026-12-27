@@ -225,6 +225,41 @@ pub fn branch_message_ids(store: &Store, leaf: &str, session_id: &str) -> Result
     .collect())
 }
 
+pub fn long_branch_user_ids(
+    store: &Store,
+    session: &str,
+    leaf: &str,
+    threshold: usize,
+) -> Result<Option<Vec<String>>> {
+    use super::schema::chat_messages as m;
+    let messages = m::table.filter(m::session_id.eq(session));
+    let mut conn = store.conn();
+    if messages
+        .select(m::created_at)
+        .offset(threshold as i64)
+        .first::<i64>(&mut *conn)
+        .optional()?
+        .is_none()
+    {
+        return Ok(None);
+    }
+    let mut links = messages
+        .select((m::id, (m::parent_id, m::role.eq("user"))))
+        .load::<(String, (Option<String>, bool))>(&mut *conn)?
+        .into_iter()
+        .collect::<HashMap<_, _>>();
+    let mut users = Vec::new();
+    let mut next = Some(leaf.to_owned());
+    while let Some((id, (parent, user))) = next.and_then(|id| links.remove_entry(&id)) {
+        if user {
+            users.push(id);
+        }
+        next = parent;
+    }
+    users.reverse();
+    Ok((users.len() > threshold).then_some(users))
+}
+
 pub fn foreign_message_harnesses(
     store: &Store,
     session_harness: impl FnOnce(Fragment<Text>) -> Fragment<Nullable<Text>>,

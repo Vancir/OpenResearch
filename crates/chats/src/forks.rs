@@ -389,6 +389,10 @@ pub fn side_chat_context<'a>(
     messages: impl IntoIterator<Item = &'a StoredChatMessage>,
 ) -> Option<String> {
     let snapshot = handoff::snapshot(messages, handoff::budget(None));
+    side_chat_prompt(parent, snapshot)
+}
+
+fn side_chat_prompt(parent: &str, snapshot: String) -> Option<String> {
     (!snapshot.is_empty()).then(|| format!(
         "<orx-side-chat-context>\nThis is a side chat branched from chat `{parent}`, which may still be running in this same worktree and may have moved on since. Below is that chat as of when this side chat opened; before answering about where that chat is now, call `read {{\"chatId\":\"{parent}\"}}`. Do not modify files unless the user asks.\n{snapshot}\n</orx-side-chat-context>"
     ))
@@ -432,6 +436,11 @@ pub fn effective_bootstrap_context(
     ) else {
         return Ok(None);
     };
+    if let Some(index) =
+        handoff::oversized_request_index(store, parent, leaf, handoff::budget(None))?
+    {
+        return Ok(side_chat_prompt(parent, index));
+    }
     let messages = turns::Turns::messages(store, parent)?;
     if !messages.iter().any(|message| &message.id == leaf) {
         return Err(anyhow!("side chat parent context is unavailable"));

@@ -132,18 +132,23 @@ pub fn delegate_session(
 }
 
 pub fn message_text(message: &StoredChatMessage) -> String {
-    let parts = stored_to_wire(message).parts;
-    let text = |part: &WirePart| part.text.clone().filter(|_| part.kind == "text");
-    let chosen: Vec<String> = if message.role != "assistant" {
+    text_from_parts(message, &stored_to_wire(message).parts)
+}
+
+pub fn text_from_parts(message: &StoredChatMessage, parts: &[WirePart]) -> String {
+    fn text(part: &WirePart) -> Option<&str> {
+        part.text.as_deref().filter(|_| part.kind == "text")
+    }
+    let chosen: Vec<&str> = if message.role != "assistant" {
         parts.iter().filter_map(text).collect()
     } else {
-        let finals: Vec<String> = parts
+        let finals: Vec<&str> = parts
             .iter()
             .filter(|part| part.phase == Some(MessagePhase::FinalAnswer))
             .filter_map(text)
             .collect();
         if finals.is_empty() {
-            let mut tail: Vec<String> = parts
+            let mut tail: Vec<&str> = parts
                 .iter()
                 .rev()
                 .take_while(|part| matches!(part.kind.as_str(), "text" | "reasoning"))
@@ -165,17 +170,17 @@ pub fn answer(store: &Store, assistant_message_id: &str) -> Result<String> {
 }
 
 const REF_HEX: usize = 8;
+pub const REF_LEN: usize = "msg_".len() + REF_HEX;
 
 pub fn message_ref(message_id: &str) -> String {
-    let len = "msg_".len() + REF_HEX;
-    message_id.get(..len).unwrap_or(message_id).to_string()
+    message_id.get(..REF_LEN).unwrap_or(message_id).to_string()
 }
 
 pub fn expand_refs(store: &Store, text: &str) -> Result<String> {
     let mut expanded = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(start) = rest.find("msg_") {
-        let end = start + "msg_".len() + REF_HEX;
+        let end = start + REF_LEN;
         let cited = rest
             .get(start..end)
             .filter(|cited| is_ref(rest, start, cited))
@@ -265,12 +270,12 @@ fn quote(message: &StoredChatMessage) -> Result<String> {
 }
 
 pub fn author(message: &StoredChatMessage) -> String {
-    let source = stored_to_wire(message)
-        .parts
-        .into_iter()
-        .find_map(|part| part.orx);
-    match source {
-        Some(source) => orx_author(&source),
+    author_from_parts(message, &stored_to_wire(message).parts)
+}
+
+pub fn author_from_parts(message: &StoredChatMessage, parts: &[WirePart]) -> String {
+    match parts.iter().find_map(|part| part.orx.as_ref()) {
+        Some(source) => orx_author(source),
         None if message.role == "user" => "the user".into(),
         None => message
             .native_harness

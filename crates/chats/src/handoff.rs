@@ -67,6 +67,37 @@ fn write_inputs(text: &mut String, parts: &[WirePart]) {
     }
 }
 
+pub fn oversized_request_index(
+    store: &Store,
+    parent: &str,
+    leaf: &str,
+    bytes: usize,
+) -> Result<Option<String>> {
+    let separators = " :\n\n\n".len();
+    let threshold = bytes / (delegation::REF_LEN + separators);
+    let Some(users) = turns::db::long_branch_user_ids(store, parent, leaf, threshold)? else {
+        return Ok(None);
+    };
+    let minimum = users
+        .iter()
+        .map(|id| id.len().min(delegation::REF_LEN) + separators)
+        .sum::<usize>();
+    Ok((minimum > bytes).then(|| request_index(users.iter().map(String::as_str), leaf, bytes)))
+}
+
+fn request_index<'a>(users: impl Iterator<Item = &'a str>, leaf: &str, bytes: usize) -> String {
+    let index = users
+        .map(delegation::message_ref)
+        .collect::<Vec<_>>()
+        .join(" ");
+    let label = "User request refs (read each for the original words):\n";
+    if label.len() + index.len() <= bytes {
+        return format!("{label}{index}");
+    }
+    let cursor = delegation::message_ref(leaf);
+    shorten(&format!("Read the full conversation with the orx MCP tool `read {{\"before\":\"{cursor}\",\"limit\":50}}`, then keep paging backward. The user request index exceeds this handoff's budget."), bytes)
+}
+
 pub fn snapshot<'a>(
     messages: impl IntoIterator<Item = &'a StoredChatMessage>,
     bytes: usize,
@@ -79,11 +110,14 @@ pub fn snapshot<'a>(
             let wire = stored_to_wire(message);
             let reference = delegation::message_ref(&message.id);
             if message.role == "user" {
-                let mut text = delegation::message_text(message);
+                let mut text = delegation::text_from_parts(message, &wire.parts);
                 write_inputs(&mut text, &wire.parts);
                 return vec![(
                     index,
-                    format!("{reference} {}:\n", delegation::author(message)),
+                    format!(
+                        "{reference} {}:\n",
+                        delegation::author_from_parts(message, &wire.parts)
+                    ),
                     text,
                 )];
             }
@@ -106,55 +140,58 @@ pub fn snapshot<'a>(
                 .collect()
         })
         .collect();
-    let latest = messages.iter().enumerate().rev().find(|(_, message)| {
-        message.role == "assistant" && !delegation::message_text(message).is_empty()
-    });
-    let mut entries: Vec<_> = users
+    let overhead = users
         .iter()
-        .map(|(index, label, text)| (*index, format!("{label}{text}\n\n")))
-        .collect();
-    let mut used = entries.iter().map(|(_, text)| text.len()).sum::<usize>();
-    if used > bytes {
-        let overhead = users
-            .iter()
-            .map(|(_, label, _)| label.len() + 2)
-            .sum::<usize>();
-        if overhead > bytes {
-            let index = messages
+        .map(|(_, label, _)| label.len() + 2)
+        .sum::<usize>();
+    if overhead > bytes {
+        return request_index(
+            messages
                 .iter()
                 .filter(|message| message.role == "user")
-                .map(|message| delegation::message_ref(&message.id))
-                .collect::<Vec<_>>()
-                .join(" ");
-            let label = "User request refs (read each for the original words):\n";
-            if label.len() + index.len() <= bytes {
-                return format!("{label}{index}");
-            }
-            let cursor = messages
-                .last()
-                .map(|message| delegation::message_ref(&message.id))
-                .unwrap_or_default();
-            return shorten(&format!("Read the full conversation with the orx MCP tool `read {{\"before\":\"{cursor}\",\"limit\":50}}`, then keep paging backward. The user request index exceeds this handoff's budget."), bytes);
-        }
-        let allowance = bytes.saturating_sub(overhead) / users.len().max(1);
-        entries = users
-            .iter()
-            .map(|(index, label, text)| {
-                (*index, format!("{label}{}\n\n", shorten(text, allowance)))
-            })
-            .collect();
-        used = entries.iter().map(|(_, text)| text.len()).sum();
+                .map(|message| message.id.as_str()),
+            messages.last().map_or("", |message| message.id.as_str()),
+            bytes,
+        );
     }
-    if let Some((index, message)) = latest {
+    let remaining = bytes - overhead;
+    let truncate = users.iter().map(|(_, _, text)| text.len()).sum::<usize>() > remaining;
+    let allowance = remaining / users.len().max(1);
+    let mut entries: Vec<_> = users
+        .into_iter()
+        .map(|(index, label, text)| {
+            let text = if truncate && text.len() > allowance {
+                shorten(&text, allowance)
+            } else {
+                text
+            };
+            (index, format!("{label}{text}\n\n"))
+        })
+        .collect();
+    let mut used = entries.iter().map(|(_, text)| text.len()).sum::<usize>();
+    let latest = messages
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(index, message)| {
+            if message.role != "assistant" {
+                return None;
+            }
+            let parts = stored_to_wire(message).parts;
+            let text = delegation::text_from_parts(message, &parts);
+            (!text.is_empty()).then_some((index, message, parts, text))
+        });
+    let latest_id = latest.as_ref().map(|(_, message, _, _)| &message.id);
+    if let Some((index, message, parts, text)) = latest {
         let label = format!(
             "{} {} — latest answer · {} tools:\n",
             delegation::message_ref(&message.id),
-            delegation::author(message),
-            tool_counts(&stored_to_wire(message).parts)
+            delegation::author_from_parts(message, &parts),
+            tool_counts(&parts)
         );
         let remaining = bytes.saturating_sub(used + label.len() + 2);
         if remaining > 0 {
-            let answer = shorten(&delegation::message_text(message), remaining);
+            let answer = shorten(&text, remaining);
             let entry = format!("{label}{answer}\n\n");
             used += entry.len();
             entries.push((index, entry));
@@ -166,7 +203,7 @@ pub fn snapshot<'a>(
         .rev()
         .filter(|(_, message)| message.role == "assistant")
     {
-        if latest.is_some_and(|(_, latest)| latest.id == message.id) {
+        if latest_id == Some(&message.id) {
             continue;
         }
         let parts = stored_to_wire(message).parts;
@@ -174,7 +211,7 @@ pub fn snapshot<'a>(
             .iter()
             .find(|part| part.tool.as_deref() == Some(SWITCH_TOOL))
             .and_then(|part| part.state.as_ref()?.input.as_ref());
-        let mut text = delegation::message_text(message);
+        let mut text = delegation::text_from_parts(message, &parts);
         if let Some(change) = change {
             text = format!(
                 "Agent switched: {} → {}.",
@@ -203,7 +240,7 @@ pub fn snapshot<'a>(
             if change.is_some() {
                 "orx".into()
             } else {
-                delegation::author(message)
+                delegation::author_from_parts(message, &parts)
             }
         );
         let tools = tool_counts(&parts);
