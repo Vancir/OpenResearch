@@ -1,0 +1,320 @@
+diff --git a/crates/chats/src/commands/mod.rs b/crates/chats/src/commands/mod.rs
+index af18cd68..ccbc75ce 100644
+--- a/crates/chats/src/commands/mod.rs
++++ b/crates/chats/src/commands/mod.rs
+@@ -348,2 +348,13 @@ pub fn sidebar_session_json(
+-    let mut view = crate::session_json_with(Some(store), session, busy);
+-    crate::project_model(&mut view, session, catalog);
++    let view = crate::session_json_with(Some(store), session, busy);
++    let last_turn = turns::db::latest_turn_summaries(store, &[&session.id])?.remove(&session.id);
++    sidebar_view(store, view, last_turn, background, catalog)
++}
++
++fn sidebar_view(
++    store: &Store,
++    mut view: crate::ChatSessionView,
++    last_turn: Option<turns::db::TurnSummary>,
++    background: Option<&Value>,
++    catalog: &Value,
++) -> Result<SidebarSession> {
++    crate::project_model(&mut view, catalog);
+@@ -350,0 +362 @@ pub fn sidebar_session_json(
++        awaiting_input: ChatsDb(store).chat_session_awaiting_input(&view.id, view.busy)?,
+@@ -353,2 +365 @@ pub fn sidebar_session_json(
+-        awaiting_input: ChatsDb(store).chat_session_awaiting_input(&session.id, busy)?,
+-        last_turn: turns::Turns::latest_turn(store, &session.id)?.map(|turn| LastTurn {
++        last_turn: last_turn.map(|turn| LastTurn {
+@@ -598,0 +610,3 @@ impl Command for ListChatSessions {
++            let busy = state.chat.turns.busy().await;
++            let background = state.chat.waiting_on().await?;
++            let snapshot = store.begin_read()?;
+@@ -609,2 +622,0 @@ impl Command for ListChatSessions {
+-            let busy = state.chat.turns.busy().await;
+-            let background = state.chat.waiting_on().await?;
+@@ -623 +635,4 @@ impl Command for ListChatSessions {
+-            let sessions: Vec<SidebarSession> = sessions
++            let ids = sessions.iter().map(|s| s.id.as_str()).collect::<Vec<_>>();
++            let mut details = ChatsDb(&store).sidebar_details(&ids)?;
++            let mut latest = turns::db::latest_turn_summaries(&store, &ids)?;
++            let sessions = sessions
+@@ -626 +641,7 @@ impl Command for ListChatSessions {
+-                    sidebar_session_json(
++                    let id = &session.id;
++                    let fields = details
++                        .remove(id)
++                        .ok_or_else(|| anyhow!("Missing sidebar details for chat {id}"))?;
++                    let view =
++                        crate::session_view(Some(&store), session, busy.contains(id), fields);
++                    sidebar_view(
+@@ -628,3 +649,3 @@ impl Command for ListChatSessions {
+-                        session,
+-                        busy.contains(&session.id),
+-                        background.get(&session.id),
++                        view,
++                        latest.remove(id),
++                        background.get(id),
+@@ -634,0 +656,7 @@ impl Command for ListChatSessions {
++            let totals = sidebar_totals(&store)?;
++            snapshot.commit()?;
++            let total = match q.archived {
++                Some(true) => totals.archived,
++                Some(false) => totals.active,
++                None => totals.active + totals.archived,
++            };
+@@ -638,2 +666,2 @@ impl Command for ListChatSessions {
+-                total: ChatsDb(&store).count_sidebar_chat_sessions(q.archived)?,
+-                totals: sidebar_totals(&store)?,
++                total,
++                totals,
+diff --git a/crates/chats/src/db/research.rs b/crates/chats/src/db/research.rs
+index 30a0f16c..1c35dcb0 100644
+--- a/crates/chats/src/db/research.rs
++++ b/crates/chats/src/db/research.rs
+@@ -51 +51 @@ fn researching() -> Box<dyn BoxableExpression<c::table, Sqlite, SqlType = Bool>>
+-fn research_chats<'a>() -> c::BoxedQuery<'a, Sqlite> {
++pub(super) fn research_chats<'a>() -> c::BoxedQuery<'a, Sqlite> {
+diff --git a/crates/chats/src/db/sessions.rs b/crates/chats/src/db/sessions.rs
+index 9ae2d7ab..c699bb7d 100644
+--- a/crates/chats/src/db/sessions.rs
++++ b/crates/chats/src/db/sessions.rs
+@@ -254,0 +255,61 @@ impl ChatsDb<'_> {
++    pub fn sidebar_details(
++        self,
++        ids: &[&str],
++    ) -> Result<std::collections::HashMap<String, crate::SessionDetails>> {
++        use schema::chat_sessions as c;
++        let researching: std::collections::HashSet<String> = super::research::research_chats()
++            .filter(c::id.eq_any(ids))
++            .select(c::id)
++            .load(&mut *self.conn())?
++            .into_iter()
++            .collect();
++        #[derive(Queryable)]
++        struct Row {
++            id: String,
++            paused: bool,
++            stopped: bool,
++            suggested_project_name: Option<String>,
++            project_move: Option<serde_json::Value>,
++            accounts: Option<serde_json::Value>,
++        }
++        let rows = c::table
++            .filter(c::id.eq_any(ids))
++            .select((
++                c::id,
++                c::paused_at.is_not_null(),
++                c::limit_timer_stopped_at.is_not_null(),
++                c::suggested_project_name,
++                c::project_move,
++                c::delegate_accounts,
++            ))
++            .load::<Row>(&mut *self.conn())?;
++        let mut details = std::collections::HashMap::with_capacity(rows.len());
++        for row in rows {
++            let id = row.id;
++            let delegate_accounts = row
++                .accounts
++                .map(serde_json::from_value)
++                .transpose()
++                .map(Option::unwrap_or_default)
++                .map_err(|error| eprintln!("orx up: sub-agent accounts of {id}: {error}"))
++                .ok();
++            let project_move = row.project_move.and_then(|data| {
++                serde_json::from_value(data)
++                    .map_err(|error| eprintln!("orx up: pending project of {id}: {error}"))
++                    .ok()
++            });
++            let fields = crate::SessionDetails {
++                delegate: None,
++                swarm_id: None,
++                limit_timer_stopped: Some(row.stopped),
++                researching: Some(researching.contains(&id)),
++                delegate_accounts,
++                paused: row.paused,
++                project_move,
++                suggested_project_name: row.suggested_project_name,
++            };
++            details.insert(id, fields);
++        }
++        Ok(details)
++    }
++
+diff --git a/crates/chats/src/lib.rs b/crates/chats/src/lib.rs
+index b77b3c6c..5e3d5118 100644
+--- a/crates/chats/src/lib.rs
++++ b/crates/chats/src/lib.rs
+@@ -234,32 +233,0 @@ pub(crate) fn session_json_with(
+-    let native = store.and_then(|store| native_harness(store, s).ok().flatten());
+-    let pending_handoff = native.is_some()
+-        && store
+-            .and_then(|store| handoff::position_for(store, s).ok())
+-            .is_some_and(|position| position.switched);
+-    let native = native.as_ref();
+-    let native_configuration = native
+-        .filter(|_| !pending_handoff)
+-        .map(|(_, configuration)| configuration);
+-    let native_options = native
+-        .filter(|_| !pending_handoff)
+-        .and_then(|(agent, configuration)| Some(agent.native_config()?.options(configuration)));
+-    let context_usage = s.context_usage_json.clone();
+-    let native_model = native_options
+-        .as_ref()
+-        .and_then(|options| options.model.as_deref());
+-    let native_models = native_options
+-        .as_ref()
+-        .map(|options| {
+-            let mut models = json!(options.models);
+-            agents::models::routes::name_models(&s.harness, &mut models);
+-            models
+-        })
+-        .filter(|models| models.as_array().is_some_and(|models| !models.is_empty()));
+-    let pending_project = store
+-        .and_then(|store| store.chat_project_move(&s.id).ok().flatten())
+-        .map(|waiting| PendingProject {
+-            name: waiting.name,
+-            path: waiting.path,
+-            proposal: waiting.proposal,
+-            requested_at: waiting.requested_at,
+-        });
+@@ -298,0 +267,61 @@ pub(crate) fn session_json_with(
++    let details = SessionDetails {
++        delegate,
++        swarm_id,
++        limit_timer_stopped,
++        researching,
++        delegate_accounts,
++        paused,
++        project_move: store.and_then(|store| store.chat_project_move(&s.id).ok().flatten()),
++        suggested_project_name: store
++            .and_then(|store| ChatsDb(store).suggested_project_name(&s.id).ok().flatten()),
++    };
++    session_view(store, s, busy, details)
++}
++
++struct SessionDetails {
++    delegate: Option<DelegateLink>,
++    swarm_id: Option<String>,
++    limit_timer_stopped: Option<bool>,
++    researching: Option<bool>,
++    delegate_accounts: Option<Vec<String>>,
++    paused: bool,
++    project_move: Option<store::ChatProjectMove>,
++    suggested_project_name: Option<String>,
++}
++
++fn session_view(
++    store: Option<&Store>,
++    s: &StoredChatSession,
++    busy: bool,
++    details: SessionDetails,
++) -> ChatSessionView {
++    let native = store.and_then(|store| native_harness(store, s).ok().flatten());
++    let pending_handoff = native.is_some()
++        && store
++            .and_then(|store| handoff::position_for(store, s).ok())
++            .is_some_and(|position| position.switched);
++    let native = native.as_ref();
++    let native_configuration = native
++        .filter(|_| !pending_handoff)
++        .map(|(_, configuration)| configuration);
++    let native_options = native
++        .filter(|_| !pending_handoff)
++        .and_then(|(agent, configuration)| Some(agent.native_config()?.options(configuration)));
++    let context_usage = s.context_usage_json.clone();
++    let native_model = native_options
++        .as_ref()
++        .and_then(|options| options.model.as_deref());
++    let native_models = native_options
++        .as_ref()
++        .map(|options| {
++            let mut models = json!(options.models);
++            agents::models::routes::name_models(&s.harness, &mut models);
++            models
++        })
++        .filter(|models| models.as_array().is_some_and(|models| !models.is_empty()));
++    let pending_project = details.project_move.map(|waiting| PendingProject {
++        name: waiting.name,
++        path: waiting.path,
++        proposal: waiting.proposal,
++        requested_at: waiting.requested_at,
++    });
+@@ -311,2 +340 @@ pub(crate) fn session_json_with(
+-        suggested_project_name: store
+-            .and_then(|store| ChatsDb(store).suggested_project_name(&s.id).ok().flatten()),
++        suggested_project_name: details.suggested_project_name,
+@@ -325 +353 @@ pub(crate) fn session_json_with(
+-        paused,
++        paused: details.paused,
+@@ -329,2 +357,2 @@ pub(crate) fn session_json_with(
+-        delegate,
+-        swarm_id,
++        delegate: details.delegate,
++        swarm_id: details.swarm_id,
+@@ -332,3 +360,3 @@ pub(crate) fn session_json_with(
+-        limit_timer_stopped,
+-        researching,
+-        delegate_accounts,
++        limit_timer_stopped: details.limit_timer_stopped,
++        researching: details.researching,
++        delegate_accounts: details.delegate_accounts,
+@@ -359,5 +387 @@ fn native_harness(
+-pub(crate) fn project_model(
+-    view: &mut ChatSessionView,
+-    session: &StoredChatSession,
+-    catalog: &Value,
+-) {
++fn project_model(view: &mut ChatSessionView, catalog: &Value) {
+@@ -367 +391 @@ pub(crate) fn project_model(
+-    view.model = agents::catalog_default(catalog, &session.harness, session.profile_id.as_deref());
++    view.model = agents::catalog_default(catalog, &view.harness, view.profile.as_deref());
+@@ -2936 +2960 @@ impl Chats {
+-            project_model(&mut value, session, &payload);
++            project_model(&mut value, &payload);
+diff --git a/crates/turns/src/db/history.rs b/crates/turns/src/db/history.rs
+index db73ce32..3dd9589a 100644
+--- a/crates/turns/src/db/history.rs
++++ b/crates/turns/src/db/history.rs
+@@ -293,4 +293,3 @@ pub struct LatestTurn {
+-pub fn latest_turns(
+-    store: &Store,
+-    sessions: &[&str],
+-) -> Result<std::collections::HashMap<String, LatestTurn>> {
++fn latest_by_session<'a>(
++    sessions: &'a [&'a str],
++) -> super::schema::chat_turns::BoxedQuery<'a, diesel::sqlite::Sqlite> {
+@@ -299 +298 @@ pub fn latest_turns(
+-    Ok(t::table
++    t::table
+@@ -314,0 +314,32 @@ pub fn latest_turns(
++        .into_boxed()
++}
++
++#[derive(Queryable)]
++pub struct TurnSummary {
++    pub state: String,
++    pub created_at: i64,
++    pub error_kind: Option<String>,
++    pub error_message: Option<String>,
++}
++
++pub fn latest_turn_summaries(
++    store: &Store,
++    sessions: &[&str],
++) -> Result<std::collections::HashMap<String, TurnSummary>> {
++    use super::schema::chat_turns as t;
++    Ok(latest_by_session(sessions)
++        .select((
++            t::session_id,
++            (t::state, t::created_at, t::error_kind, t::error_message),
++        ))
++        .load::<(String, TurnSummary)>(&mut *store.conn())?
++        .into_iter()
++        .collect())
++}
++
++pub fn latest_turns(
++    store: &Store,
++    sessions: &[&str],
++) -> Result<std::collections::HashMap<String, LatestTurn>> {
++    use super::schema::chat_turns as t;
++    Ok(latest_by_session(sessions)
