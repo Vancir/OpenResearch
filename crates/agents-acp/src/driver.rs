@@ -453,6 +453,9 @@ pub async fn prompt_session(ctx: &mut Turn<'_>, session: &OpenSession) -> Result
     let mut approved_permissions = HashSet::new();
     let mut watchdog =
         tokio::time::interval(system::clock::paced(std::time::Duration::from_secs(5)));
+    if resume.is_none() {
+        watchdog.reset();
+    }
     let mut deadline = tokio::time::Instant::now() + agents_shared::TURN_WATCHDOG;
     let mut results = Vec::new();
     let loop_result: Result<Vec<Value>> = async {
