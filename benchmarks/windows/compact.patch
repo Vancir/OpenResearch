@@ -1,0 +1,213 @@
+diff --git a/crates/chats/src/commands/mod.rs b/crates/chats/src/commands/mod.rs
+index 73d62250..af18cd68 100644
+--- a/crates/chats/src/commands/mod.rs
++++ b/crates/chats/src/commands/mod.rs
+@@ -2337,0 +2338,7 @@ pub struct SelectBranchReq {
++#[derive(Serialize, schemars::JsonSchema)]
++#[serde(rename_all = "camelCase")]
++pub struct SelectedBranch {
++    ok: bool,
++    active_leaf_id: String,
++}
++
+@@ -2346 +2353 @@ impl Command for SelectChatBranch {
+-    type Output = OkReply;
++    type Output = SelectedBranch;
+@@ -2354 +2361 @@ impl Command for SelectChatBranch {
+-    ) -> std::result::Result<OkReply, ApiError> {
++    ) -> std::result::Result<SelectedBranch, ApiError> {
+@@ -2357 +2364 @@ impl Command for SelectChatBranch {
+-        state
++        let active_leaf_id = state
+@@ -2362 +2369,4 @@ impl Command for SelectChatBranch {
+-        Ok(OK)
++        Ok(SelectedBranch {
++            ok: true,
++            active_leaf_id,
++        })
+diff --git a/crates/chats/src/forks.rs b/crates/chats/src/forks.rs
+index afaec030..b41deefb 100644
+--- a/crates/chats/src/forks.rs
++++ b/crates/chats/src/forks.rs
+@@ -192 +192 @@ impl Chats {
+-    ) -> Result<()> {
++    ) -> Result<String> {
+@@ -251 +251 @@ impl Chats {
+-        Ok(())
++        Ok(tip.id.clone())
+diff --git a/e2e/tests/chat-history.spec.ts b/e2e/tests/chat-history.spec.ts
+index 9c8a3223..d55268c7 100644
+--- a/e2e/tests/chat-history.spec.ts
++++ b/e2e/tests/chat-history.spec.ts
+@@ -211,0 +212,65 @@ test('a branch from older messages restores its ancestors in a window showing on
++test('switching versions reuses one confirmed window until a live write or reconnect', async ({ page, project, agent, orx }) => {
++  await project.open(page)
++  agent.script('Choose a method.', [{ say: 'Original method.' }])
++  await send(page, 'Choose a method.')
++  const feed = page.getByRole('feed')
++  const stop = page.getByRole('button', { name: 'Stop', exact: true })
++  await expect(feed.getByText('Original method.')).toBeVisible()
++  await expect(stop).toBeHidden()
++  const chat = `/api/chat/sessions/${/\/tasks\/([^/?#]+)/.exec(page.url())![1]!}`
++  const messageId = (await orx.api<History>(`${chat}/messages`)).messages[0]!.id
++  for (let i = 0; i < 65; i++) await orx.api(`${chat}/shell`, { command: `echo result-${i}` })
++  for (const method of ['Amber', 'Cobalt']) {
++    const text = `Try ${method}.`
++    agent.script(text, [{ say: `${method} chosen.` }])
++    await orx.api(`${chat}/fork`, { messageId, text })
++    await expect(feed.getByText(`${method} chosen.`)).toBeVisible()
++    await expect(stop).toBeHidden()
++  }
++  const connection = Promise.withResolvers<() => Promise<void>>()
++  const online = Promise.withResolvers<void>()
++  await page.routeWebSocket('**/api/events/ws', async (socket) => {
++    await online.promise
++    socket.connectToServer()
++    connection.resolve(() => socket.close())
++  })
++  const reads: string[] = []
++  page.on('request', request => {
++    const path = new URL(request.url()).pathname
++    if (path === `${chat}/history` || path === `${chat}/messages`) reads.push(path)
++  })
++  await page.reload()
++  const amber = feed.getByText('Amber chosen.')
++  const cobalt = feed.getByText('Cobalt chosen.')
++  const previous = feed.getByRole('button', { name: 'Previous version' })
++  const next = feed.getByRole('button', { name: 'Next version' })
++  await expect(cobalt).toBeVisible()
++  const initialRepair = page.waitForResponse(response => new URL(response.url()).pathname === `${chat}/history`)
++  online.resolve()
++  const close = await connection.promise
++  await (await initialRepair).finished()
++  await previous.click()
++  await expect(amber).toBeVisible()
++  await expect(cobalt).toBeHidden()
++  const before = reads.length
++  await next.click()
++  await expect(cobalt).toBeVisible()
++  await previous.click()
++  await expect(amber).toBeVisible()
++  expect(reads).toHaveLength(before)
++  await orx.api(`${chat}/shell`, { command: 'echo amber-update' })
++  await expect(feed.getByText('amber-update', { exact: true })).toBeVisible()
++  await next.click()
++  await expect(cobalt).toBeVisible()
++  expect(reads.length).toBeGreaterThan(before)
++  await previous.click()
++  await expect(feed.getByText('amber-update', { exact: true })).toBeVisible()
++  const repaired = page.waitForResponse(response => new URL(response.url()).pathname === `${chat}/history`)
++  await close()
++  await (await repaired).finished()
++  const after = reads.length
++  await next.click()
++  await expect(cobalt).toBeVisible()
++  expect(reads.length).toBeGreaterThan(after)
++})
++
+diff --git a/ui/src/api.gen.ts b/ui/src/api.gen.ts
+index 94b1c33c..8e1ec4e7 100644
+--- a/ui/src/api.gen.ts
++++ b/ui/src/api.gen.ts
+@@ -820,0 +821,2 @@ export type SelectBranchReq = { leafId: string };
++export type SelectedBranch = { ok: boolean; activeLeafId: string };
++
+@@ -1447 +1449 @@ export interface Commands {
+-    output: OkReply;
++    output: SelectedBranch;
+diff --git a/ui/src/api.schema.json b/ui/src/api.schema.json
+index 510521ba..50339437 100644
+--- a/ui/src/api.schema.json
++++ b/ui/src/api.schema.json
+@@ -1094 +1094 @@
+-        "$ref": "#/$defs/OkReply"
++        "$ref": "#/$defs/SelectedBranch"
+@@ -17451,0 +17452,15 @@
++    "SelectedBranch": {
++      "type": "object",
++      "properties": {
++        "ok": {
++          "type": "boolean"
++        },
++        "activeLeafId": {
++          "type": "string"
++        }
++      },
++      "required": [
++        "ok",
++        "activeLeafId"
++      ]
++    },
+diff --git a/ui/src/events.ts b/ui/src/events.ts
+index 8534906b..45c7c04b 100644
+--- a/ui/src/events.ts
++++ b/ui/src/events.ts
+@@ -264,0 +265 @@ export function createEvents(client: WorkspaceClient, machine: string) {
++  let feedOpen = false;
+@@ -297,0 +299 @@ export function createEvents(client: WorkspaceClient, machine: string) {
++          feedOpen = false;
+@@ -301,0 +304 @@ export function createEvents(client: WorkspaceClient, machine: string) {
++          feedOpen = true;
+@@ -384,0 +388 @@ export function createEvents(client: WorkspaceClient, machine: string) {
++        feedOpen = false;
+@@ -432,0 +437 @@ export function createEvents(client: WorkspaceClient, machine: string) {
++    hasLiveFeed: () => feedOpen,
+diff --git a/ui/src/queries/chat.ts b/ui/src/queries/chat.ts
+index c23e52eb..77706a12 100644
+--- a/ui/src/queries/chat.ts
++++ b/ui/src/queries/chat.ts
+@@ -8,0 +9 @@ import { LOCAL_PREFIX, outlastsNewMessage } from "./chatState";
++import type { ChatHistory } from "./chatStore";
+@@ -17,0 +19,2 @@ import type { ownTranscript } from "../chatRendering";
++const MAX_BRANCH_WINDOW_MESSAGES = 128;
++
+@@ -80 +83 @@ export function createChatQueries(
+-  type History = Awaited<ReturnType<typeof api.getChatMessages>>;
++  type History = ChatHistory;
+@@ -140,0 +144,3 @@ export function createChatQueries(
++        const windowLeaf = events.hasLiveFeed() && current === before && !earlier && !optimistic.length
++          && (data.branchOnly || data.hasEarlier) && data.messages.length <= MAX_BRANCH_WINDOW_MESSAGES
++          ? data.messages.find((message) => message.id === data.activeLeafId)?.id : undefined;
+@@ -142,0 +149,2 @@ export function createChatQueries(
++          windowLeaf,
++          previousBranch: windowLeaf && request === "branch" && windowLeaf === before?.activeLeafId ? before.previousBranch : undefined,
+@@ -728 +736 @@ export const mutSelectChatBranch = mutations.define({
+-      onSuccess(() => {
++      onSuccess(({ activeLeafId }) => {
+@@ -730,0 +739,4 @@ export const mutSelectChatBranch = mutations.define({
++        if (activeLeafId && snapshot === before && activeLeafId !== snapshot.activeLeafId && ws.events.hasLiveFeed()) {
++          ws.chat.dispatchChat("", { type: "activeLeaf", sessionId, leafId: activeLeafId }, true);
++          return;
++        }
+diff --git a/ui/src/queries/chatStore.ts b/ui/src/queries/chatStore.ts
+index 1d9ccc8d..129b64a2 100644
+--- a/ui/src/queries/chatStore.ts
++++ b/ui/src/queries/chatStore.ts
+@@ -9,0 +10,2 @@ type Snapshot = Awaited<ReturnType<import("../api").Api["getChatMessages"]>>;
++type BranchWindow = Pick<Snapshot, "messages" | "activeLeafId" | "hasEarlier" | "branchOnly">;
++export type ChatHistory = Snapshot & { windowLeaf?: string; previousBranch?: BranchWindow };
+@@ -47,0 +50,7 @@ export function createChatStore(
++    if (existingOnly && action.type === "activeLeaf") {
++      const state = queryClient.getQueryState(options.queryKey);
++      if (state?.status === "success" && state.data?.activeLeafId === action.leafId && !state.data.needsBranch) {
++        const full = queryClient.getQueryData(getFullChatMessagesQuery(action.sessionId).queryKey);
++        if (!full || full.activeLeafId === action.leafId) return;
++      }
++    }
+@@ -67 +76 @@ export function createChatStore(
+-    const snapshot: Snapshot = {
++    const snapshot: ChatHistory = {
+@@ -77,0 +87,13 @@ export function createChatStore(
++    if (existingOnly && action.type === "activeLeaf" && action.leafId && previous?.windowLeaf &&
++        query?.state.fetchStatus === "idle" && query.state.status === "success" && !invalidated) {
++      const { messages, activeLeafId, hasEarlier, branchOnly, previousBranch, windowLeaf } = previous;
++      if (previousBranch?.activeLeafId === action.leafId) {
++        Object.assign(snapshot, previousBranch, { needsBranch: false, windowLeaf: action.leafId });
++      }
++      if (windowLeaf === action.leafId) {
++        snapshot.windowLeaf = windowLeaf;
++        snapshot.previousBranch = previousBranch;
++      } else if (activeLeafId === windowLeaf) {
++        snapshot.previousBranch = { messages, activeLeafId, hasEarlier, branchOnly };
++      }
++    }
