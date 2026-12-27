@@ -10,8 +10,10 @@ const marker='let page = store_sql::chat_ancestor_page(conn, session, &id, page_
 const name='pub fn branch_message_ids('
 inject(links,name,'std::thread_local! {pub static VISITS: std::cell::Cell<usize> = const {std::cell::Cell::new(0)};}\n'+name)
 inject(links,marker,marker+'\n        VISITS.set(VISITS.get()+page.len());')
-const file='crates/turns/src/db/transcript.rs'
-const shared=process.argv[2]==='next'
+for(const key of ['current','share','split','next','packed']){
+const file='crates/turns/src/db/bench_'+key+'.rs'
+const shared=['share','next','packed'].includes(key)
+const split=['split','next','packed'].includes(key)
 assert.equal(readFileSync(file,'utf8').includes('Arc<Mutex<PathIndex>>'),shared)
 const appended='store_sql::chat_ancestor_page(&mut store.conn(), '+(shared?'session':'&self.session')+', leaf, MAX_APPENDED)?;'
 inject(file,appended,appended+' super::links::VISITS.set(super::links::VISITS.get()+rows.len());')
@@ -41,10 +43,10 @@ fn meet(counter: &std::sync::atomic::AtomicUsize, skip: usize) -> Result<Option<
 let wave = if *ROUNDS == 0 { None } else { meet(&ARRIVAL,2)? };`)
 const publish='if found && (older || resumed) {'
 inject(file,publish,`if let Some(round) = wave {
-    fn charge<K>(m: &HashMap<K,i64>) -> usize {m.capacity().next_power_of_two()*(size_of::<(K,i64)>()+1)}
+    fn charge<K,V>(m: &HashMap<K,V>) -> usize {m.capacity().next_power_of_two()*(size_of::<(K,V)>()+1)}
     let (id, bytes) = {
         ${shared?'let state=path.lock().unwrap(); let id=Arc::as_ptr(&path) as usize;':'let state=&path; let id=&path as *const _ as usize;'}
-        let bytes=size_of::<PathIndex>()+charge(&state.other)+state.text_bytes+${shared?'state.messages.iter().map(charge).sum::<usize>()+size_of::<Mutex<PathIndex>>()-size_of::<PathIndex>()+2*size_of::<usize>()':'charge(&state.messages)'};
+        let bytes=size_of::<PathIndex>()+charge(&state.other)+state.text_bytes+${split?'state.messages.iter().map(charge).sum::<usize>()':'charge(&state.messages)'}${shared?'+size_of::<Mutex<PathIndex>>()-size_of::<PathIndex>()+2*size_of::<usize>()':''};
         (id,bytes)
     };
     static HELD: Mutex<Option<(usize,usize,usize)>> = Mutex::new(None);
@@ -63,8 +65,9 @@ inject(file,publish,`if let Some(round) = wave {
 ${publish}`)
 const finish='Ok((messages, older))'
 inject(file,finish,`let bytes=CONTINUATIONS.lock().unwrap_or_else(PoisonError::into_inner).iter().map(|e| e.estimated_bytes()).sum::<usize>();
-eprintln!("VISIT {} {} {} {} {} {}",session,hit,super::links::VISITS.get(),messages.len(),bytes,bookmark); `+finish)
+eprintln!("VISIT {} {} {} {} {} {} ${key}",session,hit,super::links::VISITS.get(),messages.len(),bytes,bookmark); `+finish)
 
+}
 const read='crates/chats/src/delegation.rs'
 const write='crates/chats/src/shell.rs'
 const markerRead='pub fn transcript('
