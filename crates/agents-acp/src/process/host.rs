@@ -240,8 +240,13 @@ impl Host {
             if let Ok(saved) = slot.try_lock() {
                 if let Some(client) = saved.as_ref() {
                     let since = *client.idle_since.lock().unwrap();
-                    if let Some(since) = since.filter(|_| !client.running_a_command()) {
-                        idle.push((slot.clone(), now.saturating_duration_since(since)));
+                    if let Some(since) = since {
+                        let age = now.saturating_duration_since(since);
+                        if (policy.max_idle.is_some() || age >= policy.idle_timeout)
+                            && !client.running_a_command()
+                        {
+                            idle.push((slot.clone(), age));
+                        }
                     }
                 }
             }

@@ -336,11 +336,24 @@ pub async fn open_session(
     })
 }
 
+async fn inspect_command(client: &Arc<Client>) -> Result<bool> {
+    static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+    let permit = SLOTS.acquire().await?;
+    let client = client.clone();
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        client.running_a_command()
+    })
+    .await
+    .map_err(|error| anyhow!("ACP command check failed: {error}"))
+}
+
 pub async fn prompt_session(ctx: &mut Turn<'_>, session: &OpenSession) -> Result<Vec<Value>> {
     enum Waited {
         Prompt(u64, Result<Value>),
         Steer(Box<SteerMessage>),
         Watchdog,
+        Command(Result<bool>),
         Event(Option<Event>),
     }
 
@@ -456,6 +469,8 @@ pub async fn prompt_session(ctx: &mut Turn<'_>, session: &OpenSession) -> Result
     if resume.is_none() {
         watchdog.reset();
     }
+    let mut checks = FuturesUnordered::new();
+    let mut received_event = false;
     let mut deadline = tokio::time::Instant::now() + agents_shared::TURN_WATCHDOG;
     let mut results = Vec::new();
     let loop_result: Result<Vec<Value>> = async {
@@ -468,6 +483,7 @@ pub async fn prompt_session(ctx: &mut Turn<'_>, session: &OpenSession) -> Result
                     Some((seq, result)) = prompts.next() => Waited::Prompt(seq, result),
                     steer = next_steer(steering) => Waited::Steer(Box::new(steer)),
                     _ = watchdog.tick() => Waited::Watchdog,
+                    Some(result) = checks.next() => Waited::Command(result),
                     event = events.recv() => Waited::Event(event),
                 }
             };
@@ -565,12 +581,17 @@ pub async fn prompt_session(ctx: &mut Turn<'_>, session: &OpenSession) -> Result
                 }
                 Waited::Watchdog => {
                     approved_permissions.extend(approve_permissions(ctx, client)?);
-                    if client.awaiting_permission()
-                        || client.running_a_command()
-                        || tools.command_running()
-                    {
+                    let active = std::mem::take(&mut received_event);
+                    if client.awaiting_permission() || tools.command_running() {
                         deadline = tokio::time::Instant::now() + agents_shared::TURN_WATCHDOG;
-                    } else if tokio::time::Instant::now() >= deadline {
+                    } else if checks.is_empty() && (!active || tokio::time::Instant::now() >= deadline) {
+                        checks.push(inspect_command(client));
+                    }
+                }
+                Waited::Command(result) => {
+                    if result? || client.awaiting_permission() || tools.command_running() {
+                        deadline = tokio::time::Instant::now() + agents_shared::TURN_WATCHDOG;
+                    } else if tokio::time::Instant::now() >= deadline && events.is_empty() {
                         let silence = format!(
                             "stopped responding for {} minutes",
                             agents_shared::TURN_WATCHDOG.as_secs() / 60
@@ -582,6 +603,7 @@ pub async fn prompt_session(ctx: &mut Turn<'_>, session: &OpenSession) -> Result
                     let Some(event) = event else {
                         return Err(client.connection_error().await);
                     };
+                    received_event = true;
                     deadline = tokio::time::Instant::now() + agents_shared::TURN_WATCHDOG;
                     ctx.mark_delivery(DeliveryState::Accepted);
                     approved_permissions.extend(approve_permissions(ctx, client)?);
