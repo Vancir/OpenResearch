@@ -164,7 +164,6 @@ export function CsvTable({
     overscan: 12,
   });
   const horizontal = useVirtualizer({
-    useFlushSync: false,
     horizontal: true,
     count: leafColumns.length,
     getScrollElement: () => scrollRef.current,
