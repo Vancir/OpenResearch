@@ -1,4 +1,5 @@
 import {clock,origin,timeline} from './timeline.mjs'
+import {answer,checkCards,race,seedDialogue} from './cards.mjs'
 import {resolve} from 'node:path'
 import {readFileSync,rmSync,statSync,openSync,closeSync,readSync} from 'node:fs'
 import {createHash} from 'node:crypto'
@@ -50,7 +51,7 @@ const reply='A reply with the word prompt.'
 function record(step,row){
  console.log(small?'SMOKE_TURN':'TURN',JSON.stringify(row))
  const m={}
- for(const field of ['prompt','stale','count','finish','postLaunch']){
+ for(const field of ['prompt','stale','count','finish']){
   const id=[row.name,row.mode,field].join('_')
   const metric=row.key+'_'+id
   assert(Number.isFinite(row[field])&&row[field]>=0)
@@ -62,7 +63,9 @@ function record(step,row){
 }
 async function seed(name,count,width,index){
  const path=await create()
- for(let i=1;i<=count;i++){
+ const dialogue=name==='cards'
+ const expected=dialogue?await seedDialogue({orx,path,agent,count,width,index,report,idle}):[]
+ if(!dialogue)for(let i=1;i<=count;i++){
   await orx.api(path+'/shell',{command:"printf '%0"+width+"d' "+i})
   if(i%32===0||i===count)report({step:index*count+i})
  }
@@ -77,9 +80,10 @@ async function seed(name,count,width,index){
  assert.equal(messages.at(-1).role,'assistant')
  assert(JSON.stringify(messages.at(-1).parts).includes(reply))
  const bytes=Buffer.byteLength(JSON.stringify(messages))
- assert(bytes>count*width)
- console.log('SEED',JSON.stringify({name,index,count,width,bytes}))
- return {path,native:nativeConfiguration.sessionId,index,refs:[]}
+ assert(bytes>(dialogue?count/2:count)*width)
+ checkCards(messages,expected)
+ console.log('SEED',JSON.stringify({name,index,count,width,bytes,cards:expected.length}))
+ return {path,native:nativeConfiguration.sessionId,index,refs:[],expected}
 }
 async function visit(fixture,name,key,j,previous){
  const {path,native,index}=fixture
@@ -88,7 +92,8 @@ async function visit(fixture,name,key,j,previous){
  const token=[name,key,j,mode].join('-')
  const text='Collect '+name+' '+j+' '+mode+'.'
  const off=statSync(orx.log).size,agentOff=statSync(orx.agentLog).size
- agent.script(text,[{hold:token},{say:reply}])
+ const ask=name==='cards'&&mode==='warm'
+ agent.script(text,[{hold:token},...(ask?[{permission:text}]:[]),{say:reply}])
  const sent=clock()
  const submission=orx.api(path+'/message',{text})
  const ack=agent.reached(token).then(()=>clock())
@@ -97,6 +102,8 @@ async function visit(fixture,name,key,j,previous){
   const result=await Promise.race([Promise.all([submission,ack]),delay(45000,null,{ref:false}).then(()=>{throw Error('timeout '+token)})])
   confirmed=result[1]
  }finally{agent.release(token)}
+ const resolved=ask?await answer(orx,path,text,j%2===0):undefined
+ if(resolved)fixture.expected.push(resolved)
  const state=await idle(path)
  const finish=(clock()-sent)/1e6
  assert(state.nativeConfiguration.models)
@@ -139,7 +146,7 @@ async function visit(fixture,name,key,j,previous){
  const rss=small?undefined:Number(readFileSync('/proc/'+orx.pid()+'/status','utf8').match(/^VmHWM:\s+(\d+) kB/m)[1])/1024
  return {name,key,j,index,mode,...timing,book:(after-before)/1e6,stale:(end-start)/1e6,
   loadRows:(loaded-began)/1e6,count,get:(getEnd-getStart)/1e6,skills:(postSkills-preSkills)/1e6,
-  drop:(dropDone-dropStart)/1e6,dropCount,finish,rss,digest,ref,bytes:Buffer.byteLength(JSON.stringify(input))}
+  drop:(dropDone-dropStart)/1e6,dropCount,answerMs:resolved?.ms,finish,rss,digest,ref,bytes:Buffer.byteLength(JSON.stringify(input))}
 }
 async function compare(name,count,width){
  report({phase:'fill_'+name,step:0,of:count*2,unit:'messages'})
@@ -164,11 +171,12 @@ async function compare(name,count,width){
   }
  }
  assert.equal(step,totalTurns)
- for(const {path,refs} of sessions){
+ for(const {path,refs,expected} of sessions){
   const {messages}=await orx.api(path+'/messages')
   assert.equal(messages.length,count+2+4*rounds)
   assert.deepEqual(messages.slice(count+2).filter(m=>m.role==='user').map(m=>m.id.slice(0,12)),refs)
-  const responses=messages.filter(m=>m.role==='assistant')
+  checkCards(messages,expected)
+  const responses=messages.slice(count).filter(m=>m.role==='assistant')
   assert.equal(responses.length,1+2*rounds)
   for(const m of responses)assert(JSON.stringify(m.parts).includes(reply))
  }
@@ -181,8 +189,15 @@ try{
  await orx.onboard()
  project=await orx.createProject('prompts')
  await compare('short',small?1:16,8)
+ await compare('cards',small?8:256,15000)
  await compare('thin',small?2:4096,8)
  await compare('wide',small?3:4096,15000)
+ report({phase:'race',step:0,of:2,unit:'checks'})
+ for(const [i,key] of ['current','next'].entries()){
+  await orx.restart('SIGTERM',{binary:paths[key]})
+  await race({orx,path:await create(),agent,idle,since,key})
+  report({step:i+1})
+ }
  assert.deepEqual(agent.finish(),[])
  console.log(small?'SMOKE_VERIFIED':'PROMPT_VERIFIED',rounds)
 }finally{
