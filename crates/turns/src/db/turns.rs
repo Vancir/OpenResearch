@@ -513,7 +513,7 @@ impl MessageWrites<'_> {
     }
 }
 
-#[derive(Queryable, Selectable)]
+#[derive(Queryable, QueryableByName, Selectable)]
 #[diesel(table_name = schema::chat_messages, check_for_backend(diesel::sqlite::Sqlite))]
 pub struct BranchMessage {
     pub id: String,
@@ -525,53 +525,75 @@ pub struct BranchMessage {
     pub native_harness: Option<agents::Harness>,
 }
 
+#[derive(QueryableByName)]
+struct NativeAncestor {
+    #[diesel(embed)]
+    message: BranchMessage,
+    #[diesel(sql_type = Bool)]
+    possible: bool,
+}
+
 pub fn visit_branch_until(
     store: &Store,
     session: &str,
     leaf: &str,
-    tool: &str,
+    tool: Option<&str>,
     mut visit: impl FnMut(&BranchMessage, bool) -> Result<bool>,
 ) -> Result<()> {
     use diesel::sqlite::expression::dsl::{json_array_length, json_extract_string};
     use schema::chat_messages as m;
-    let possible_tool = json_array_length(m::parts_json)
-        .ne(1)
-        .or(json_extract_string(m::parts_json, "$[0].tool").is(tool));
+    let possible_tool = diesel::dsl::case_when(
+        tool.is_some().into_sql::<Bool>(),
+        json_array_length(m::parts_json)
+            .ne(1)
+            .or(json_extract_string(m::parts_json, "$[0].tool").is(tool.unwrap_or_default())),
+    )
+    .otherwise(false.into_sql::<Bool>());
     let rows = m::table
         .filter(m::session_id.eq(session))
         .select((BranchMessage::as_select(), possible_tool));
-    let mut seen = std::collections::HashSet::new();
-    let mut next = Some(leaf.to_owned());
-    while let Some(id) = next {
-        if !seen.insert(id.clone()) {
-            break;
-        }
-        let row = rows
-            .filter(m::id.eq(id))
-            .first(&mut *store.conn())
-            .optional()?;
-        let Some((message, possible)) = row else {
-            if seen.len() == 1 {
-                let fallback = rows
-                    .order((m::created_at.desc(), store_sql::rowid(m::table).desc()))
-                    .load(&mut *store.conn())?;
-                for (message, possible) in fallback {
-                    if visit(&message, possible)? {
-                        break;
-                    }
-                }
+    let first = rows
+        .filter(m::id.eq(leaf))
+        .first(&mut *store.conn())
+        .optional()?;
+    let Some((message, possible)) = first else {
+        let fallback = rows
+            .order((m::created_at.desc(), store_sql::rowid(m::table).desc()))
+            .load(&mut *store.conn())?;
+        for (message, possible) in fallback {
+            if visit(&message, possible)? {
+                break;
             }
-            break;
-        };
-        if visit(&message, possible)? {
-            break;
         }
-        next = message.parent_id;
+        return Ok(());
+    };
+    if visit(&message, possible)? {
+        return Ok(());
+    }
+    let mut seen = std::collections::HashSet::from([message.id]);
+    let mut next = message.parent_id;
+    let mut limit = 32;
+    while let Some(id) = next.take() {
+        let page = store_sql::native_ancestor_page::<NativeAncestor>(
+            &mut store.conn(),
+            session,
+            &id,
+            tool,
+            limit,
+        )?;
+        for NativeAncestor { message, possible } in page {
+            if seen.contains(&message.id) || visit(&message, possible)? {
+                return Ok(());
+            }
+            seen.insert(message.id);
+            next = message.parent_id;
+        }
+        limit = (limit * 4).min(super::links::BRANCH_PAGE as i64);
     }
     Ok(())
 }
 
-pub fn branch_rows(store: &Store, session: &str) -> Result<Vec<BranchMessage>> {
+fn branch_rows(store: &Store, session: &str) -> Result<Vec<BranchMessage>> {
     use schema::chat_messages as m;
     Ok(m::table
         .filter(m::session_id.eq(session))

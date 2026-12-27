@@ -304,7 +304,7 @@ fn position_for(store: &Store, session: &StoredChatSession, scan: Scan) -> Resul
         store,
         &session.id,
         leaf,
-        SWITCH_TOOL,
+        Some(SWITCH_TOOL),
         |message, possible| {
             let foreign = message
                 .native_harness

@@ -27,6 +27,7 @@ test('returning to an ACP agent hides its old models until the handoff is comple
   expect(await orx.api(chat)).toMatchObject({ session: { nativeModels: [{ id: 'e2e' }] } })
   expect(await models()).toMatchObject([{ id: 'e2e' }])
   await orx.api(chat, { harness: 'codex' }, 'PATCH')
+  for (let i = 0; i < 33; i++) await orx.api(`${chat}/shell`, { command: `echo transition-${i}` })
   await orx.api(chat, { harness: session.harness }, 'PATCH')
   await orx.api(`${chat}/shell`, { command: 'echo pending' })
   expect(await models()).toBeNull()

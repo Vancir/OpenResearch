@@ -6,7 +6,7 @@ use serde_json::json;
 
 use crate::db::ChatsDb;
 use crate::db::StoredQueuedChatMessage;
-use crate::forks::{active_path_by, forks_at_message, native_fork_point};
+use crate::forks::{forks_at_message, native_fork_point};
 use crate::queue::{new_queued_id, QueuedMessage};
 use crate::{
     client_turn_conflict, handoff, message_request_hash, message_transcript, Chats,
@@ -137,23 +137,26 @@ impl Chats {
         let (resume, fork_at) = if !forks && session.harness == agent.harness {
             (session.native_session_id.clone(), None)
         } else if let Some(leaf) = session.active_leaf_id.as_deref() {
-            let rows = turns::db::branch_rows(&store, session_id)?;
-            let mut path = active_path_by(&rows, Some(leaf), |m| &m.id, |m| m.parent_id.as_deref())
-                .into_iter()
-                .rev();
-            if forks {
-                native_fork_point(path, &agent.harness).unzip()
-            } else {
-                let resume = path
-                    .find(|message| message.native_harness.as_ref() == Some(&agent.harness))
-                    .and_then(|message| {
-                        message
-                            .result_native_session_id
-                            .clone()
-                            .or_else(|| message.base_native_session_id.clone())
-                    });
-                (resume, None)
-            }
+            let snapshot = store.begin_read()?;
+            let mut point = (None, None);
+            turns::db::visit_branch_until(&store, session_id, leaf, None, |message, _| {
+                if forks {
+                    let Some((resume, at)) = native_fork_point(message, &agent.harness) else {
+                        return Ok(false);
+                    };
+                    point = (Some(resume), Some(at));
+                } else if message.native_harness.as_ref() == Some(&agent.harness) {
+                    point.0 = message
+                        .result_native_session_id
+                        .clone()
+                        .or_else(|| message.base_native_session_id.clone());
+                } else {
+                    return Ok(false);
+                }
+                Ok(true)
+            })?;
+            snapshot.commit()?;
+            point
         } else {
             (None, None)
         };
