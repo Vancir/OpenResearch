@@ -49,15 +49,18 @@ function buildSchema(rows: Row[]) {
   const [head = [], ...body] = rows;
   const columnCount = rows.reduce((width, row) => Math.max(width, row.length), 0);
 
-  const numeric = Array.from({ length: columnCount }, (_, i) => {
-    const values = body.map((row) => row[i]?.trim()).filter(Boolean);
-    return values.length > 0 && values.every((value) => NUMBER.test(value));
-  });
   const labels = Array.from({ length: columnCount }, (_, i) => head[i] || `#${i + 1}`);
-  const widths = labels.map((label, i) => {
-    const longest = body.reduce((max, row) => Math.max(max, row[i]?.length ?? 0), label.length);
-    return Math.min(Math.max(Math.round(longest * CHAR_WIDTH) + 44, MIN_COLUMN_WIDTH), MAX_INITIAL_COLUMN_WIDTH);
-  });
+  const longest = labels.map((label) => label.length);
+  const numeric = labels.map<boolean | undefined>(() => undefined);
+  for (const row of body) {
+    for (let i = 0; i < row.length; i++) {
+      const cell = row[i];
+      longest[i] = Math.max(longest[i], cell.length);
+      if (numeric[i] === false) continue;
+      const value = cell.trim();
+      if (value) numeric[i] = NUMBER.test(value);
+    }
+  }
 
   const columns: ColumnDef<typeof features, Row>[] = labels.map((_, i) => ({
     id: String(i),
@@ -67,7 +70,7 @@ function buildSchema(rows: Row[]) {
           return value ? Number(value) : undefined;
         }
       : (row) => row[i] || undefined,
-    size: widths[i],
+    size: Math.min(Math.max(Math.round(longest[i] * CHAR_WIDTH) + 44, MIN_COLUMN_WIDTH), MAX_INITIAL_COLUMN_WIDTH),
     minSize: MIN_COLUMN_WIDTH,
     sortFn: numeric[i] ? "basic" : "alphanumeric",
     sortDescFirst: false,
@@ -98,20 +101,55 @@ export function CsvTable({
   const [query, setQuery] = useState("");
   const globalFilter = useDeferredValue(query.trim().toLowerCase());
 
-  const table = useTable({
+  const table = useTable(useMemo(() => ({
     features,
     columns,
     data: body,
-    columnResizeMode: "onChange",
+    columnResizeMode: "onChange" as const,
     globalFilterFn: includesCell,
     getColumnCanGlobalFilter: () => true,
     state: { globalFilter },
-  });
+  }), [body, columns, globalFilter]));
 
   const { rows } = table.getRowModel();
   const leafColumns = table.getAllLeafColumns();
   const gutterWidth = Math.max(String(body.length).length * 8 + 20, 44);
-  const totalWidth = gutterWidth + table.getTotalSize();
+  const totalWidth = gutterWidth + useMemo(() => table.getTotalSize(), [table]);
+
+  const headerCells = useMemo(() => table.getHeaderGroups()[0]?.headers.map((header) => {
+    const { column } = header;
+    const index = Number(column.id);
+    const sorted = column.getIsSorted();
+    return (
+      <div
+        key={header.id}
+        role="columnheader"
+        aria-sort={sorted === "asc" ? "ascending" : sorted === "desc" ? "descending" : undefined}
+        className="group relative shrink-0"
+        style={{ width: column.getSize() }}
+      >
+        <button
+          type="button"
+          className={`flex h-full w-full items-center gap-1 px-3 text-xs font-medium text-subtext hover:text-text hover:bg-hover-faint cursor-pointer ${numeric[index] ? "flex-row-reverse" : ""}`}
+          onClick={column.getToggleSortingHandler()}
+        >
+          <span className="min-w-0 truncate">{labels[index]}</span>
+          {sorted === "desc" ? (
+            <ArrowDown size={12} className="shrink-0" />
+          ) : (
+            <ArrowUp size={12} className={`shrink-0 ${sorted ? "" : "opacity-0 group-hover:opacity-40"}`} />
+          )}
+        </button>
+        <div
+          aria-hidden="true"
+          className={`absolute right-0 top-0 h-full w-1.5 cursor-col-resize touch-none select-none hover:bg-resizer-hover ${column.getIsResizing() ? "bg-resizer-hover" : ""}`}
+          onMouseDown={header.getResizeHandler()}
+          onTouchStart={header.getResizeHandler()}
+          onDoubleClick={() => column.resetSize()}
+        />
+      </div>
+    );
+  }), [table, numeric, labels]);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const initialScroll = useRef(scrollPosition);
@@ -209,40 +247,7 @@ export function CsvTable({
           <div role="rowgroup" className="sticky top-0 z-10">
             <div role="row" className="flex bg-background border-b border-border" style={{ height: HEADER_HEIGHT }}>
               <div role="columnheader" className="sticky left-0 z-10 shrink-0 bg-background border-e border-border-variant" style={{ width: gutterWidth }} />
-              {table.getHeaderGroups()[0]?.headers.map((header) => {
-                const { column } = header;
-                const index = Number(column.id);
-                const sorted = column.getIsSorted();
-                return (
-                  <div
-                    key={header.id}
-                    role="columnheader"
-                    aria-sort={sorted === "asc" ? "ascending" : sorted === "desc" ? "descending" : undefined}
-                    className="group relative shrink-0"
-                    style={{ width: column.getSize() }}
-                  >
-                    <button
-                      type="button"
-                      className={`flex h-full w-full items-center gap-1 px-3 text-xs font-medium text-subtext hover:text-text hover:bg-hover-faint cursor-pointer ${numeric[index] ? "flex-row-reverse" : ""}`}
-                      onClick={column.getToggleSortingHandler()}
-                    >
-                      <span className="min-w-0 truncate">{labels[index]}</span>
-                      {sorted === "desc" ? (
-                        <ArrowDown size={12} className="shrink-0" />
-                      ) : (
-                        <ArrowUp size={12} className={`shrink-0 ${sorted ? "" : "opacity-0 group-hover:opacity-40"}`} />
-                      )}
-                    </button>
-                    <div
-                      aria-hidden="true"
-                      className={`absolute right-0 top-0 h-full w-1.5 cursor-col-resize touch-none select-none hover:bg-resizer-hover ${column.getIsResizing() ? "bg-resizer-hover" : ""}`}
-                      onMouseDown={header.getResizeHandler()}
-                      onTouchStart={header.getResizeHandler()}
-                      onDoubleClick={() => column.resetSize()}
-                    />
-                  </div>
-                );
-              })}
+              {headerCells}
             </div>
           </div>
           <div role="rowgroup" className="relative" style={{ height: virtualizer.getTotalSize() }}>

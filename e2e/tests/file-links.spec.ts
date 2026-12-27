@@ -119,6 +119,27 @@ test('wide CSV previews keep columns aligned and searchable outside the visible 
   await expect(first).toBeInViewport()
 })
 
+test('ragged CSV previews sort sparse numbers and keep fields beyond the header', async ({ page, project, agent }) => {
+  agent.script('Open the partial results.', [
+    { run: "printf 'run,score\\nA,2e2\\nB\\nC,10,extra\\nD,  \\n' > partial.csv" },
+    { say: 'Open <file path="partial.csv" />.' },
+  ])
+  await project.open(page)
+  await send(page, 'Open the partial results.')
+  await page.getByRole('button', { name: /partial\.csv/ }).click()
+  const table = page.getByRole('table', { name: 'partial.csv' })
+  await expect(table.getByRole('columnheader', { name: '#3' })).toBeVisible()
+  const score = table.getByRole('columnheader', { name: 'score' })
+  await score.getByRole('button').click()
+  await expect(score).toHaveAttribute('aria-sort', 'ascending')
+  const first = table.getByRole('row').nth(1)
+  await expect(first.getByRole('cell', { name: '10' })).toBeVisible()
+  await expect(first.getByRole('cell', { name: 'extra' })).toBeVisible()
+  await score.getByRole('button').click()
+  await expect(score).toHaveAttribute('aria-sort', 'descending')
+  await expect(first.getByRole('cell', { name: '2e2' })).toBeVisible()
+})
+
 test('find includes file references in rendered checkout Markdown', async ({ page, project, agent }) => {
   agent.script('Write a guide.', [
     { run: "printf 'See [data.csv](data.csv) here.\\n' > guide.md && printf 'a,b\\n' > data.csv" },
