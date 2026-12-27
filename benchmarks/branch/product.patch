@@ -1,0 +1,118 @@
+diff --git a/crates/chats/src/forks.rs b/crates/chats/src/forks.rs
+index 26a33d40..c0a26d39 100644
+--- a/crates/chats/src/forks.rs
++++ b/crates/chats/src/forks.rs
+@@ -444,2 +444,2 @@ pub fn effective_bootstrap_context(
+-    let messages = turns::Turns::messages(store, parent)?;
+-    if !messages.iter().any(|message| &message.id == leaf) {
++    let messages = turns::db::branch_messages(store, parent, leaf)?;
++    if messages.is_empty() {
+@@ -448,4 +448 @@ pub fn effective_bootstrap_context(
+-    Ok(side_chat_context(
+-        parent,
+-        active_path(&messages, Some(leaf)),
+-    ))
++    Ok(side_chat_context(parent, &messages))
+diff --git a/crates/turns/src/db/links.rs b/crates/turns/src/db/links.rs
+index 38e6148d..21d08b99 100644
+--- a/crates/turns/src/db/links.rs
++++ b/crates/turns/src/db/links.rs
+@@ -227,0 +228,44 @@ pub fn branch_message_ids(store: &Store, leaf: &str, session_id: &str) -> Result
++fn read_branch<T>(
++    leaf: &str,
++    mut read: impl FnMut(&str) -> QueryResult<Option<T>>,
++    parent: impl Fn(&T) -> Option<&str>,
++) -> QueryResult<Vec<T>> {
++    let mut seen = HashSet::new();
++    let mut path = Vec::new();
++    let mut next = Some(leaf.to_owned());
++    while let Some(id) = next {
++        if !seen.insert(id.clone()) {
++            break;
++        }
++        let Some(row) = read(&id)? else {
++            break;
++        };
++        next = parent(&row).map(str::to_owned);
++        path.push(row);
++    }
++    path.reverse();
++    Ok(path)
++}
++
++pub fn branch_messages(
++    store: &Store,
++    session: &str,
++    leaf: &str,
++) -> Result<Vec<super::StoredChatMessage>> {
++    use super::schema::chat_messages as m;
++    store.conn().transaction(|conn| {
++        Ok(read_branch(
++            leaf,
++            |id| {
++                m::table
++                    .find(id)
++                    .filter(m::session_id.eq(session))
++                    .select(super::StoredChatMessage::as_select())
++                    .first(conn)
++                    .optional()
++            },
++            |row| row.parent_id.as_deref(),
++        )?)
++    })
++}
++
+@@ -235,21 +279,10 @@ pub fn long_branch_user_ids(
+-    let messages = m::table.filter(m::session_id.eq(session));
+-    let mut conn = store.conn();
+-    if messages
+-        .select(m::created_at)
+-        .offset(threshold as i64)
+-        .first::<i64>(&mut *conn)
+-        .optional()?
+-        .is_none()
+-    {
+-        return Ok(None);
+-    }
+-    let mut links = messages
+-        .select((m::id, (m::parent_id, m::role.eq("user"))))
+-        .load::<(String, (Option<String>, bool))>(&mut *conn)?
+-        .into_iter()
+-        .collect::<HashMap<_, _>>();
+-    let mut users = Vec::new();
+-    let mut next = Some(leaf.to_owned());
+-    while let Some((id, (parent, user))) = next.and_then(|id| links.remove_entry(&id)) {
+-        if user {
+-            users.push(id);
++    store.conn().transaction(|conn| {
++        let messages = m::table.filter(m::session_id.eq(session));
++        if messages
++            .select(m::created_at)
++            .offset(threshold as i64)
++            .first::<i64>(conn)
++            .optional()?
++            .is_none()
++        {
++            return Ok(None);
+@@ -257,4 +290,17 @@ pub fn long_branch_user_ids(
+-        next = parent;
+-    }
+-    users.reverse();
+-    Ok((users.len() > threshold).then_some(users))
++        let path = read_branch(
++            leaf,
++            |id| {
++                messages
++                    .filter(m::id.eq(id))
++                    .select((m::id, m::parent_id, m::role.eq("user")))
++                    .first::<(String, Option<String>, bool)>(conn)
++                    .optional()
++            },
++            |row| row.1.as_deref(),
++        )?;
++        let users: Vec<_> = path
++            .into_iter()
++            .filter_map(|(id, _, user)| user.then_some(id))
++            .collect();
++        Ok((users.len() > threshold).then_some(users))
++    })
