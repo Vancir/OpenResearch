@@ -32,6 +32,7 @@ if ! cmp -s ui/pnpm-lock.yaml "$cache/src/ui/pnpm-lock.yaml";then
 fi
 echo "c343205a5e4d9ed0866b1042af2054a90e85602d027d9c7678f29728ad776099  $pkg/lib/index.js" | sha256sum -c -
 node benchmarks/frames/stages.mjs
+node benchmarks/frames/scroll.mjs
 (cd ui && node node_modules/vite/bin/vite.js build > "$work/ui.log" 2>&1) || { tail -40 "$work/ui.log"; exit 1; }
 touch crates/orx/build.rs crates/store-sql/src/lib.rs crates/store/src/lib.rs crates/system/src/lib.rs
 nice -n 10 cargo build --release --locked --offline --bin orx --bin orx-host

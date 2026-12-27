@@ -13,3 +13,5 @@ ba416407066462cd392e531ef7f0745b9ce6704aa2dd1a8e7666b9b30029b597  ui/pnpm-lock.y
 66c05f69966730fe17eaf62c693d39b002b871b8ee132cc5ec0fb8f0a637fbff  crates/agents-acp/src/process/wire.rs
 e7b1067b68101c8b31a07b75690f0fe1b30048e237fb20c41b12b735946bbde5  crates/agents-acp/src/process/launch.rs
 9df6f44812d3a5c700c0756e37bd6e0cb18924ea931b4a619c18d0e655566695  crates/agents-acp/src/process/session.rs
+3f6797852d4f292d449c2786248a6a97f83d9a5aa318907f8af2e1ea8a7bfb56  ui/src/components/ChatPanel.tsx
+b29e411cefd3279138f8159bf33ad9a13f68dd270edcf2123607c2f3be6bb545  ui/src/components/chat/Transcript.tsx
