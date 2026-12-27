@@ -56,3 +56,22 @@ inject(read,'let read = store.begin_read()?;', 'let read = store.begin_read()?; 
 inject(read,'read.commit()?;', 'read.commit()?; eprintln!("READ_TX {} {} {}",session_id,opened,bench_ns());')
 inject(write,'let tx = store.begin_immediate()?;', 'let waiting=crate::delegation::bench_ns(); let tx = store.begin_immediate()?; let acquired=crate::delegation::bench_ns();')
 inject(write,'tx.commit()?;', 'tx.commit()?; eprintln!("WRITE_TX {} {} {} {}", session_id, waiting, acquired, crate::delegation::bench_ns());')
+const snapshot='let (selected, older) = turns::db::transcript_page('
+inject(read,snapshot,`static GATE: std::sync::LazyLock<Option<(String,std::path::PathBuf)>> = std::sync::LazyLock::new(|| {
+    Some((std::env::var("ORX_BENCH_SESSION").ok()?, std::env::var_os("ORX_BENCH_GATE")?.into()))
+});
+static FIRST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+if let Some((target, gate)) = GATE.as_ref() {
+    if target == session_id && FIRST.swap(false,std::sync::atomic::Ordering::SeqCst) {
+        std::fs::write(gate.join("reading"), session.active_leaf_id.as_deref().unwrap())?;
+        tokio::task::block_in_place(|| -> Result<()> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !gate.join("committed").try_exists()? {
+            if std::time::Instant::now()>=deadline {return Err(anyhow!("Missing snapshot writer"));}
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        Ok(())
+        })?;
+    }
+}
+`+snapshot)

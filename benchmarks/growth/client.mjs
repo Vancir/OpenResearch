@@ -1,11 +1,12 @@
 import {spawn} from 'node:child_process'
 import {createInterface} from 'node:readline'
 import {createHash} from 'node:crypto'
-import {readFileSync,writeFileSync} from 'node:fs'
+import {existsSync,readFileSync,writeFileSync} from 'node:fs'
+import {setTimeout as delay} from 'node:timers/promises'
 import assert from 'node:assert/strict'
 import {once} from 'node:events'
 const [input,output]=process.argv.slice(2)
-const {chatId,ids,writer,title,url,limit,side,mode,second,rotation}=JSON.parse(readFileSync(input))
+const {chatId,ids,writer,title,url,limit,side,mode,second,rotation,gate,leaf}=JSON.parse(readFileSync(input))
 const hash=value=>createHash('sha256').update(value).digest('hex')
 const child=spawn('orx',['mcp'],{stdio:['pipe','pipe','inherit']})
 const exited=once(child,'exit')
@@ -46,7 +47,41 @@ async function next(session,list,end,record){
 }
 try{
  await call('initialize',{protocolVersion:'2025-06-18',capabilities:{},clientInfo:{name:'e2e',version:'1'}})
- if(rotation){
+ if(gate){
+  const route=url+'/api/chat/sessions/'+chatId
+  const headers={origin:url,'content-type':'application/json'}
+  const grow=async n=>{
+   for(let i=0;i<n;i++){
+    const response=await fetch(route+'/shell',{method:'POST',headers,body:JSON.stringify({command:'echo snapshot-'+n+'-'+i})})
+    assert.equal(response.status,200,await response.text())
+   }
+  }
+  const release=async()=>{
+   try{
+    for(let i=0;!existsSync(gate+'/reading');i++){
+     assert(i<2000,'snapshot not opened')
+     await delay(5)
+    }
+    await grow(1)
+    assert.equal(readFileSync(gate+'/reading','utf8'),leaf)
+   }finally{writeFileSync(gate+'/committed','done')}
+  }
+  const [end]=await Promise.all([next(chatId,ids,ids.length,results),release()])
+  await grow(7)
+  const more=await next(chatId,ids,end,results)
+  await grow(9)
+  await next(chatId,ids,more,results)
+  const response=await fetch(route+'/messages',{headers})
+  assert.equal(response.status,200)
+  const {messages,activeLeafId}=await response.json()
+  assert.equal(messages.length,ids.length+17)
+  assert.equal(activeLeafId,messages.at(-1).id)
+  for(let i=ids.length;i<messages.length;i++)assert.equal(messages[i].parentId,messages[i-1].id)
+  const updated=messages.map(m=>m.id.slice(0,12))
+  assert.deepEqual(updated.slice(0,ids.length),ids)
+  await next(chatId,updated,updated.length,results)
+  writeFileSync(output,JSON.stringify(results))
+ }else if(rotation){
   const remaining=rotation.map(chat=>chat.ids.length)
   const pages=rotation.map(()=>[])
   while(remaining.some(n=>n>0)){

@@ -90,7 +90,9 @@ try{
    await orx.api(pathB+'/shell',{command:'echo companion-'+n})
    if((n+1)%32===0||n+1===size)report({step:n+1})
   }
-  const second={chatId:pathB.split('/').at(-1),ids:(await orx.api(pathB+'/messages')).messages.map(m=>m.id.slice(0,12))}
+  const original=(await orx.api(pathB+'/messages')).messages
+  const second={chatId:pathB.split('/').at(-1),ids:original.map(m=>m.id.slice(0,12))}
+  for(let i=1;i<size;i++)assert.equal(original[i].parentId,original[i-1].id)
   assert.equal(new Set(second.ids).size,size)
   const probe=await create()
   for(let n=0;n<52;n++)await orx.api(probe+'/shell',{command:'echo probe-'+n})
@@ -104,19 +106,27 @@ try{
    for(let j=0;j<rounds;j++){
     for(const {mode,limit} of scenarios.slice(j%scenarios.length).concat(scenarios.slice(0,j%scenarios.length))){
      const growth=mode==='growth'
-     const useSecond=growth&&limit===10
-     const target=useSecond?second.chatId:chatId
-     const length=count-Number(growth)
+     const target=growth?second.chatId:chatId
+     const length=count-2*Number(growth)
      for(const variant of orders[j%2]){
       const key=growth&&variant==='current'?'fixed':variant
       orx.env.ORX_BENCH_MODE=smoke&&key==='current'?'fixed':key
       await orx.restart('SIGTERM',{binary:binary(key)})
       const reader=await create()
-      const sink=growth?(useSecond?pathB:path):mode==='append'?await create():writer
+      const sink=growth?pathB:mode==='append'?await create():writer
+      if(growth){
+       const text='Prepare equal branch '+j+' '+limit+' '+variant
+       agent.script(text,[{say:'Branch ready.'}])
+       await orx.api(pathB+'/fork',{messageId:original.at(-1).id,text})
+       for(let n=0;(await orx.api(pathB)).session.busy;n++){
+        assert(n<1200)
+        await delay(50)
+       }
+      }
       const title=['Read',mode,limit,key,j].join(' ')
       const input=resolve(orx.root,'plan.json'),output=resolve(orx.root,'pages-'+step+'.json')
       const switchBranch=j===rounds-1&&mode==='alternate'
-      writeFileSync(input,JSON.stringify({chatId:target,ids:useSecond?second.ids:ids,second,writer:sink,title,url:orx.url,limit,mode,side:switchBranch?{sideIds,leaf:other.at(-1),activeLeafId,probe}:null}))
+      writeFileSync(input,JSON.stringify({chatId:target,ids:growth?second.ids.slice(0,-1):ids,second,writer:sink,title,url:orx.url,limit,mode,side:switchBranch?{sideIds,leaf:other.at(-1),activeLeafId,probe}:null}))
       const offset=await invoke(reader,title,input,output)
       const {results,writes,companion,wall,switched,spans}=JSON.parse(readFileSync(output))
       assert.equal(switched,switchBranch)
@@ -157,7 +167,7 @@ try{
        return {hits:reasons.hit+reasons.extended,ancestors:sum(measured.map(r=>Number(r[2]))),reasons}
       }
       const counts=visits(target,results,switched?5:0)
-      const otherCounts=visits(useSecond?chatId:second.chatId,companion,0)
+      const otherCounts=visits(growth?chatId:second.chatId,companion,0)
       const transactions=(name,id)=>log.filter(s=>s.startsWith(name+' '+id+' ')).map(s=>s.split(' ').slice(2).map(Number))
       const reads=transactions('READ_TX',target).slice(0,results.length)
       const updates=transactions('WRITE_TX',sink.split('/').at(-1))
@@ -190,10 +200,49 @@ try{
   }
   const final=(await orx.api(path+'/messages')).messages
   assert.equal(hash(JSON.stringify(final.slice(0,messages.length))),tree)
-  assert.equal(final.length,messages.length+2*rounds*Math.min(24,Math.ceil((count-1)/50)-1))
-  report({phase:'capacity',step:0,of:3,unit:'rotations'})
+  assert.equal(final.length,messages.length)
+  const grown=(await orx.api(pathB+'/messages')).messages
+  assert.deepEqual(grown.slice(0,size),original)
+  const additions=grown.slice(size)
+  const perLimit=[10,50].map(limit=>Math.min(24,Math.ceil((count-2)/limit)-1)+2)
+  assert.equal(additions.length,2*rounds*sum(perLimit))
+  let index=0
+  for(let j=0;j<rounds;j++){
+   for(const n of j%2?perLimit.toReversed():perLimit){
+    for(const _key of keys){
+     for(let i=0;i<n;i++,index++)assert.equal(additions[index].parentId,i?additions[index-1].id:original.at(-2).id)
+    }
+   }
+  }
+  assert.equal((await orx.api(pathB+'/branch',{leafId:original.at(-1).id})).activeLeafId,original.at(-1).id)
+  report({phase:'snapshot',step:0,of:1,unit:'checks'})
   orx.env.ORX_BENCH_MODE='next'
+  const gate=orx.root
+  const target=probe.split('/').at(-1)
+  orx.env.ORX_BENCH_GATE=gate
+  orx.env.ORX_BENCH_SESSION=target
   await orx.restart('SIGTERM',{binary:binary('next')})
+  {
+   const {messages,activeLeafId}=await orx.api(probe+'/messages')
+   const input=resolve(gate,'plan.json'),output=resolve(gate,'snapshot.json')
+   writeFileSync(input,JSON.stringify({gate,chatId:target,leaf:activeLeafId,ids:messages.map(m=>m.id.slice(0,12)),limit:10,url:orx.url}))
+   const offset=await invoke(await create(),'Check snapshot',input,output)
+   const log=readFileSync(orx.log,'utf8').slice(offset).split('\n')
+   const lines=name=>log.filter(l=>l.startsWith(name+' '+target+' ')).map(l=>l.split(' ').slice(2))
+   const reads=lines('READ_TX').map(r=>r.map(Number)),updates=lines('WRITE_TX').map(r=>r.map(Number))
+   const reasons=lines('VISIT').map(r=>r[4])
+   const pages=JSON.parse(readFileSync(output))
+   assert.equal(pages.length,4)
+   assert.equal(reads.length,4)
+   assert.equal(updates.length,17)
+   assert.deepEqual(reasons,['first','extended','leaf','first'])
+   assert(reads[0][0]<updates[0][1]&&updates[0][2]<reads[0][1])
+   console.log('SNAPSHOT',JSON.stringify({reads,updates,reasons,hashes:pages.map(p=>p.hash)}))
+  }
+  report({step:1})
+  report({phase:'capacity',step:0,of:4,unit:'rotations'})
+  delete orx.env.ORX_BENCH_GATE
+  delete orx.env.ORX_BENCH_SESSION
   async function fill(route,length,excluded=[]){
    const history=async()=>(await orx.api(route+'/messages')).messages.filter(m=>!excluded.includes(m.id))
    const start=(await history()).length
@@ -206,16 +255,13 @@ try{
    for(let i=1;i<length;i++)assert.equal(rows[i].parentId,rows[i-1].id)
    return {chatId:route.split('/').at(-1),ids}
   }
-  const targetSize=smoke?64:5000
-  const large=[await fill(path,targetSize,other),await fill(pathB,targetSize)]
-  const small=[]
-  for(let i=0;i<9;i++)small.push(await fill(await create(),smoke?11:21))
   let rotations=0
   const digests=new Map()
-  for(const rotation of [large,small.slice(0,8),small]){
-   const input=resolve(orx.root,'plan.json'),output=resolve(orx.root,'cap-'+rotation.length+'.json')
+  async function rotate(rotation){
+   await orx.restart('SIGTERM',{binary:binary('next')})
+   const input=resolve(orx.root,'plan.json'),output=resolve(orx.root,'cap-'+rotations+'.json')
    writeFileSync(input,JSON.stringify({rotation,limit:10}))
-   const offset=await invoke(await create(),'Rotate '+rotation.length,input,output)
+   const offset=await invoke(await create(),'Rotate '+rotations,input,output)
    const pages=JSON.parse(readFileSync(output))
    const lines=readFileSync(orx.log,'utf8').slice(offset).split('\n')
    const stats=rotation.map(({chatId,ids},i)=>{
@@ -223,13 +269,23 @@ try{
     assert.equal(log.length,Math.ceil(ids.length/10))
     assert.equal(pages[i].length,log.length)
     const digest=hash(JSON.stringify(pages[i].map(r=>r.hash)))
-    if(digests.has(chatId))assert.equal(digests.get(chatId),digest)
-    digests.set(chatId,digest)
-    return {digest,hits:sum(log.map(l=>Number(l[3]))),rows:sum(log.map(l=>Number(l[4]))),pages:log.length}
+    const key=chatId+':'+ids.length
+    if(digests.has(key))assert.equal(digests.get(key),digest)
+    digests.set(key,digest)
+    const misses=log.flatMap((l,j)=>j&&l[3]==='0'?[[j*10,l[6]]]:[])
+    return {digest,hits:sum(log.map(l=>Number(l[3]))),rows:sum(log.map(l=>Number(l[4]))),pages:log.length,misses}
    })
-   console.log('CAPACITY',JSON.stringify({sessions:rotation.length,length:rotation[0].ids.length,stats}))
+   const rss=smoke?null:Number(readFileSync('/proc/'+orx.pid()+'/status','utf8').match(/^VmHWM:\s+(\d+) kB/m)[1])/1024
+   console.log('CAPACITY',JSON.stringify({sessions:rotation.length,length:rotation[0].ids.length,stats,rss}))
    report({step:++rotations})
   }
+  await rotate([{chatId,ids},second])
+  const targetSize=smoke?64:5000
+  await rotate([await fill(path,targetSize,other),await fill(pathB,targetSize,additions.map(m=>m.id))])
+  const small=[]
+  for(let i=0;i<9;i++)small.push(await fill(await create(),smoke?11:21))
+  await rotate(small.slice(0,8))
+  await rotate(small)
  }
  assert.deepEqual(agent.finish(),[])
  console.log('READ_VERIFIED')
