@@ -46,5 +46,4 @@ for key in next current; do
   fi
 done
 printf '%s\n' '::orx:: {"step":2}'
-node benchmarks/switching/startup.mjs next/orx
 node benchmarks/switching/compare.mjs

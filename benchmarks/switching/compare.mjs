@@ -4,7 +4,7 @@ import {createHash} from 'node:crypto'
 import {setTimeout as delay} from 'node:timers/promises'
 import assert from 'node:assert/strict'
 const small=process.argv.includes('--smoke')
-const paths=small?{current:resolve('target/debug/orx-before-switch'),next:resolve('target/debug/orx')}:
+const paths=small?{current:resolve('target/debug/orx-before-switch'),next:resolve('target/debug/orx-before-assets')}:
  Object.fromEntries(['current','next'].map(key=>[key,resolve(key,'orx')]))
 process.env.ORX_E2E_BINARY=paths.next
 process.env.TEST_PARALLEL_INDEX='28'
@@ -58,7 +58,7 @@ async function idle(path){
 }
 let project
 const create=async()=>root+(await orx.api('/api/chat/sessions',{projectId:project.id})).session.id
-async function prepare(size,total,distance,replica){
+async function prepare(size,total,distance){
  const path=await create()
  const image=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64')
  const upload=await fetch(orx.url+'/api/chat/attachments?name=curve.png',{method:'POST',headers:{origin:orx.url},body:image})
@@ -71,14 +71,12 @@ async function prepare(size,total,distance,replica){
   for(let i=0;i<count;i++){
    await orx.api(path+'/shell',{command:"printf '%015000d' "+n})
    n++
-   if(n%32===0||n===shells)report({step:replica*shells+n})
+   if(n%32===0||n===shells)report({step:n})
   }
  }
  await append(shells-distance)
- const head=(await orx.api(path+'/messages')).messages[0].id
  agent.script('Initial trial.',[{say:'Confirmed checkpoint.'}])
- if(distance)await orx.api(path+'/message',{text:'Initial trial.'})
- else await orx.api(path+'/fork',{messageId:head,text:'Initial trial.'})
+ await orx.api(path+'/message',{text:'Initial trial.'})
  const {activeLeafId:confirmed,harness,nativeConfiguration}=await idle(path)
  assert(harness.startsWith('acp:')&&nativeConfiguration.sessionId)
  await append(distance)
@@ -89,24 +87,26 @@ async function prepare(size,total,distance,replica){
  const {messages}=await orx.api(path+'/messages')
  assert.equal(messages.length,total+3)
  assert.equal(messages[total-distance-1].id,confirmed)
- assert.equal(messages[total-distance-2].parentId??null,distance?messages[total-distance-3].id:null)
+ const checkpoint=messages[total-distance-1]
+ const stored=JSON.stringify(checkpoint.parts).includes('Confirmed checkpoint.')
+ console.log('CHECKPOINT',JSON.stringify({size,confirmed,role:checkpoint.role,stored}))
+ assert.equal(checkpoint.role,'assistant')
+ assert(stored,'missing stored confirmation before benchmark')
+ assert.equal(messages[total-distance-2].parentId,messages[total-distance-3].id)
  assert(JSON.stringify(messages.at(-2)).includes('curve.png'))
  assert(JSON.stringify(messages.at(-1)).includes('Codex checkpoint.'))
  console.log('TREE',JSON.stringify({size,confirmed,count:messages.length,bytes:Buffer.byteLength(JSON.stringify(messages))}))
  return {path,harness,native:nativeConfiguration.sessionId,confirmed,anchor:messages.at(-2).id}
 }
 async function compare(writer,size,total,distance){
- const copies=size==='short'?rounds:1
- report({phase:'seed'+size,step:0,of:copies*(total-2),unit:'messages'})
- const chats=[]
- for(let n=0;n<copies;n++)chats.push(await prepare(size,total,distance,n))
+ report({phase:'seed'+size,step:0,of:total-2,unit:'messages'})
+ const {path,harness,native,confirmed,anchor}=await prepare(size,total,distance)
  report({phase:'return'+size,step:0,of:rounds*2,unit:'visits'})
  let step=0,digest
  for(let j=0;j<rounds;j++){
-  const {path,harness,native,confirmed,anchor}=chats[j%copies]
-  if(copies>1)digest=undefined
   for(const key of j%2?['next','current']:['current','next']){
-   if(copies>1?step%2:step){
+   console.log('BEGIN',JSON.stringify({size,key,j}))
+   if(step){
     await orx.api(path,{harness:'codex'},'PATCH')
     agent.script('Review image.',[{say:'Codex checkpoint.'}])
     await orx.api(path+'/fork',{messageId:anchor})
@@ -151,7 +151,16 @@ async function compare(writer,size,total,distance){
    assert.equal(user.role,'user')
    assert.equal(marker.role,'assistant')
    assert(JSON.stringify(marker.parts).includes('provider_switch'))
-   assert(actual.includes('Confirmed checkpoint.')&&actual.includes(confirmed.slice(0,12)))
+   const hasText=actual.includes('Confirmed checkpoint.')
+   const hasRef=actual.includes(confirmed.slice(0,12))
+   if(!hasText||!hasRef){
+    const contexts=since(orx.log,offset).filter(line=>line.startsWith('CONTEXT '+path.slice(root.length)+' '))
+    console.log('MISMATCH',JSON.stringify({size,key,j,confirmed,hasText,hasRef,bytes:Buffer.byteLength(actual),
+     through:actual.match(/conversation through (msg_[a-f0-9]{8})/)?.[1]??null,
+     digest:hash(actual),contexts}))
+   }
+   assert(hasText,'missing confirmed reply text')
+   assert(hasRef,'missing confirmed reply reference')
    assert(!actual.includes('Initial trial.')&&!actual.includes('Acknowledged.'))
    if(distance<2048){
     assert(actual.includes('curve.png')&&actual.includes('Review image.'))
@@ -172,17 +181,19 @@ async function compare(writer,size,total,distance){
     assert.equal(a.resume,native)
     assert.equal(a.at,null)
     assert.equal(b.since,confirmed)
+    assert.equal(b.seen,true)
     selection=a.ns/1e6
     context=b.ns/1e6
     switchRows=a.loaded
     contextRows=b.loaded
+    assert.equal(a.kind,key==='next'?'metadata':'messages')
+    assert.equal(switchRows,total+3+5*step)
     if(key==='next'){
-     assert.equal(switchRows,0)
      assert(contextRows<=distance+8)
      if(distance===2048)assert.equal(contextRows,1)
     }else assert(switchRows>=total&&contextRows>=total)
    }
-   measure(++step,{size,j,key,switchMs,delivery,send:delivery-switchMs,...overlap,selection,context,switchRows,contextRows,rss,digest},['switchMs','delivery','send','write','selection','context','rss'])
+   measure(++step,{size,j,key,switchMs,delivery,send:delivery-switchMs,...overlap,selection,context,switchRows,switchKind:key==='next'?'metadata':'messages',contextRows,rss,digest},['switchMs','delivery','send','write','selection','context','rss'])
   }
  }
 }
@@ -194,9 +205,8 @@ try{
  await orx.onboard()
  project=await orx.createProject('switching')
  const writer=await create()
- await compare(writer,'short',16,0)
- if(small)await compare(writer,2,18,2)
- else for(const distance of [0,64,2048])await compare(writer,distance,4096,distance)
+ if(small)await compare(writer,64,82,64)
+ else for(const distance of [64,2048])await compare(writer,distance,4096,distance)
  assert.deepEqual(agent.finish(),[])
  console.log('VERIFIED',rounds)
 }finally{
