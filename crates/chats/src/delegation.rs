@@ -446,6 +446,17 @@ pub fn status(
     Ok(text)
 }
 
+fn transcript_cursor(store: &Store, id: &str) -> Result<String> {
+    let short = message_ref(id);
+    if let Some(hex) = short.strip_prefix("msg_") {
+        let ids = turns::db::chat_message_ids_with_prefix(store, hex)?;
+        if ids.as_slice() == [id] {
+            return Ok(short);
+        }
+    }
+    Ok(id.to_owned())
+}
+
 pub fn transcript(
     store: &Store,
     caller: &str,
@@ -479,6 +490,11 @@ pub fn transcript(
         cursor,
         limit,
     )?;
+    let before = selected
+        .first()
+        .filter(|_| older)
+        .map(|oldest| transcript_cursor(store, &oldest.id))
+        .transpose()?;
     read.commit()?;
     let recent: Vec<String> = selected
         .iter()
@@ -488,13 +504,9 @@ pub fn transcript(
         format!("Chat `{session_id}` has no messages yet.")
     } else {
         let mut text = recent.join("\n\n");
-        if older {
-            if let Some(oldest) = selected.first() {
-                text.push_str(&format!(
-                    "\n\nOlder messages: `read {{\"before\":\"{}\",\"limit\":{limit}}}`.",
-                    message_ref(&oldest.id)
-                ));
-            }
+        if let Some(before) = before {
+            let args = serde_json::json!({ "before": before, "limit": limit });
+            text.push_str(&format!("\n\nOlder messages: `read {args}`."));
         }
         text
     })
