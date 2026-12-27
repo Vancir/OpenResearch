@@ -1,0 +1,160 @@
+diff --git a/crates/chats/src/events.rs b/crates/chats/src/events.rs
+index 8b1e5f23..6a2b12a2 100644
+--- a/crates/chats/src/events.rs
++++ b/crates/chats/src/events.rs
+@@ -357 +357 @@ impl SessionHost for ChatEvents {
+-        Ok(crate::handoff::position_for(&store, &session)?.switched)
++        crate::handoff::switched(&store, &session)
+diff --git a/crates/chats/src/handoff.rs b/crates/chats/src/handoff.rs
+index 3a966c28..0b692da4 100644
+--- a/crates/chats/src/handoff.rs
++++ b/crates/chats/src/handoff.rs
+@@ -281,4 +281,13 @@ pub fn snapshot<'a>(
+-pub struct Position {
+-    pub since: Option<String>,
+-    pub context_window: Option<u64>,
+-    pub switched: bool,
++struct Position {
++    since: Option<String>,
++    context_window: Option<u64>,
++    switched: bool,
++}
++
++enum Scan {
++    Switch,
++    Position,
++}
++
++pub fn switched(store: &Store, session: &StoredChatSession) -> Result<bool> {
++    Ok(position_for(store, session, Scan::Switch)?.switched)
+@@ -287 +296 @@ pub struct Position {
+-pub fn position_for(store: &Store, session: &StoredChatSession) -> Result<Position> {
++fn position_for(store: &Store, session: &StoredChatSession, scan: Scan) -> Result<Position> {
+@@ -292 +301 @@ pub fn position_for(store: &Store, session: &StoredChatSession) -> Result<Positi
+-    let unconfirmed = turns::db::unconfirmed_chat_replies(store, &session.id)?;
++    let mut unconfirmed = None;
+@@ -294 +302,0 @@ pub fn position_for(store: &Store, session: &StoredChatSession) -> Result<Positi
+-    let mut candidates = Vec::new();
+@@ -311 +318,0 @@ pub fn position_for(store: &Store, session: &StoredChatSession) -> Result<Positi
+-                && !unconfirmed.contains(&message.id)
+@@ -313,2 +320,10 @@ pub fn position_for(store: &Store, session: &StoredChatSession) -> Result<Positi
+-                position.since = Some(message.id.clone());
+-                return true;
++                let replies = match &unconfirmed {
++                    Some(replies) => replies,
++                    None => {
++                        unconfirmed.insert(turns::db::unconfirmed_chat_replies(store, &session.id)?)
++                    }
++                };
++                if !replies.contains(&message.id) {
++                    position.since = Some(message.id.clone());
++                    return Ok(true);
++                }
+@@ -317,2 +332,2 @@ pub fn position_for(store: &Store, session: &StoredChatSession) -> Result<Positi
+-            if possible {
+-                candidates.push(message.id.clone());
++            if matches!(scan, Scan::Switch) && foreign {
++                return Ok(true);
+@@ -320,11 +335,12 @@ pub fn position_for(store: &Store, session: &StoredChatSession) -> Result<Positi
+-            false
+-        },
+-    )?;
+-    for id in candidates {
+-        let message = turns::Turns::message(store, &id)?
+-            .ok_or_else(|| system::error::anyhow!("chat branch message unavailable"))?;
+-        if let Some(part) = stored_to_wire(&message)
+-            .parts
+-            .into_iter()
+-            .find(|part| part.tool.as_deref() == Some(SWITCH_TOOL))
+-        {
++            if !possible || position.context_window.is_some() {
++                return Ok(false);
++            }
++            let message = turns::Turns::message(store, &message.id)?
++                .ok_or_else(|| system::error::anyhow!("chat branch message unavailable"))?;
++            let Some(part) = stored_to_wire(&message)
++                .parts
++                .into_iter()
++                .find(|part| part.tool.as_deref() == Some(SWITCH_TOOL))
++            else {
++                return Ok(false);
++            };
+@@ -331,0 +348,3 @@ pub fn position_for(store: &Store, session: &StoredChatSession) -> Result<Positi
++            if matches!(scan, Scan::Switch) {
++                return Ok(true);
++            }
+@@ -339,5 +358,3 @@ pub fn position_for(store: &Store, session: &StoredChatSession) -> Result<Positi
+-            if position.context_window.is_some() {
+-                break;
+-            }
+-        }
+-    }
++            Ok(false)
++        },
++    )?;
+@@ -570 +587 @@ pub fn turn_text(
+-    let position = position_for(store, session)?;
++    let position = position_for(store, session, Scan::Position)?;
+diff --git a/crates/chats/src/lib.rs b/crates/chats/src/lib.rs
+index 5e3d5118..19c25fbd 100644
+--- a/crates/chats/src/lib.rs
++++ b/crates/chats/src/lib.rs
+@@ -298,5 +298,6 @@ fn session_view(
+-    let native = store.and_then(|store| native_harness(store, s).ok().flatten());
+-    let pending_handoff = native.is_some()
+-        && store
+-            .and_then(|store| handoff::position_for(store, s).ok())
+-            .is_some_and(|position| position.switched);
++    let native = store.and_then(|store| {
++        native_harness(store, s)
++            .inspect_err(|error| eprintln!("orx up: native agent of {}: {error:#}", s.id))
++            .ok()
++            .flatten()
++    });
+@@ -304,5 +305,11 @@ fn session_view(
+-    let native_configuration = native
+-        .filter(|_| !pending_handoff)
+-        .map(|(_, configuration)| configuration);
+-    let native_options = native
+-        .filter(|_| !pending_handoff)
++    let ready = native.filter(|_| {
++        store.is_some_and(|store| {
++            matches!(
++                handoff::switched(store, s)
++                    .inspect_err(|error| eprintln!("orx up: handoff of {}: {error:#}", s.id)),
++                Ok(false)
++            )
++        })
++    });
++    let native_configuration = ready.map(|(_, configuration)| configuration);
++    let native_options = ready
+diff --git a/crates/turns/src/db/turns.rs b/crates/turns/src/db/turns.rs
+index ed28a6bf..fbc7ecaa 100644
+--- a/crates/turns/src/db/turns.rs
++++ b/crates/turns/src/db/turns.rs
+@@ -533 +533 @@ pub fn visit_branch_until(
+-    mut visit: impl FnMut(&BranchMessage, bool) -> bool,
++    mut visit: impl FnMut(&BranchMessage, bool) -> Result<bool>,
+@@ -543 +542,0 @@ pub fn visit_branch_until(
+-    let mut conn = store.conn();
+@@ -550,2 +549,5 @@ pub fn visit_branch_until(
+-        let Some((message, possible)) = rows.filter(m::id.eq(id)).first(&mut *conn).optional()?
+-        else {
++        let row = rows
++            .filter(m::id.eq(id))
++            .first(&mut *store.conn())
++            .optional()?;
++        let Some((message, possible)) = row else {
+@@ -553 +555 @@ pub fn visit_branch_until(
+-                for (message, possible) in rows
++                let fallback = rows
+@@ -555,3 +557,3 @@ pub fn visit_branch_until(
+-                    .load(&mut *conn)?
+-                {
+-                    if visit(&message, possible) {
++                    .load(&mut *store.conn())?;
++                for (message, possible) in fallback {
++                    if visit(&message, possible)? {
+@@ -564 +566 @@ pub fn visit_branch_until(
+-        if visit(&message, possible) {
++        if visit(&message, possible)? {
