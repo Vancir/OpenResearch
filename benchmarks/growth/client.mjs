@@ -6,7 +6,7 @@ import {setTimeout as delay} from 'node:timers/promises'
 import assert from 'node:assert/strict'
 import {once} from 'node:events'
 const [input,output]=process.argv.slice(2)
-const {chatId,ids,writer,title,url,limit,side,mode,second,rotation,gate,leaf}=JSON.parse(readFileSync(input))
+const {chatId,ids,writer,title,url,limit,side,mode,second,rotation,serial,gate,leaf}=JSON.parse(readFileSync(input))
 const hash=value=>createHash('sha256').update(value).digest('hex')
 const child=spawn('orx',['mcp'],{stdio:['pipe','pipe','inherit']})
 const exited=once(child,'exit')
@@ -80,13 +80,16 @@ try{
   const updated=messages.map(m=>m.id.slice(0,12))
   assert.deepEqual(updated.slice(0,ids.length),ids)
   await next(chatId,updated,updated.length,results)
-  writeFileSync(output,JSON.stringify(results))
+  writeFileSync(output,JSON.stringify({pages:results,committed:messages[ids.length].id}))
  }else if(rotation){
   const remaining=rotation.map(chat=>chat.ids.length)
   const pages=rotation.map(()=>[])
   while(remaining.some(n=>n>0)){
    for(const [i,chat] of rotation.entries()){
-    if(remaining[i])remaining[i]=await next(chat.chatId,chat.ids,remaining[i],pages[i])
+    while(remaining[i]){
+     remaining[i]=await next(chat.chatId,chat.ids,remaining[i],pages[i])
+     if(!serial)break
+    }
    }
   }
   writeFileSync(output,JSON.stringify(pages))

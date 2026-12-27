@@ -53,7 +53,21 @@ inject(read,markerRead,`pub(crate) fn bench_ns() -> u128 {
 }
 `+markerRead)
 inject(read,'let read = store.begin_read()?;', 'let read = store.begin_read()?; let opened=bench_ns();')
-inject(read,'read.commit()?;', 'read.commit()?; eprintln!("READ_TX {} {} {}",session_id,opened,bench_ns());')
+inject(read,'read.commit()?;', `let leaf_now = || store.get_chat_session(session_id)?.and_then(|s| s.active_leaf_id)
+    .ok_or_else(|| anyhow!("Missing snapshot leaf"));
+if check_snapshot && Some(leaf_now()?) != session.active_leaf_id {
+    return Err(anyhow!("Active leaf changed within the read snapshot"));
+}
+read.commit()?;
+eprintln!("READ_TX {} {} {}",session_id,opened,bench_ns());
+if check_snapshot {
+    let fresh = store.begin_read()?;
+    let updated = leaf_now()?;
+    fresh.commit()?;
+    let initial = session.active_leaf_id.as_deref().unwrap();
+    if initial == updated {return Err(anyhow!("Fresh snapshot missed the committed leaf"));}
+    eprintln!("LEAVES {} {} {}",session_id,initial,updated);
+}`)
 inject(write,'let tx = store.begin_immediate()?;', 'let waiting=crate::delegation::bench_ns(); let tx = store.begin_immediate()?; let acquired=crate::delegation::bench_ns();')
 inject(write,'tx.commit()?;', 'tx.commit()?; eprintln!("WRITE_TX {} {} {} {}", session_id, waiting, acquired, crate::delegation::bench_ns());')
 const snapshot='let (selected, older) = turns::db::transcript_page('
@@ -61,8 +75,10 @@ inject(read,snapshot,`static GATE: std::sync::LazyLock<Option<(String,std::path:
     Some((std::env::var("ORX_BENCH_SESSION").ok()?, std::env::var_os("ORX_BENCH_GATE")?.into()))
 });
 static FIRST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+let mut check_snapshot = false;
 if let Some((target, gate)) = GATE.as_ref() {
     if target == session_id && FIRST.swap(false,std::sync::atomic::Ordering::SeqCst) {
+        check_snapshot = true;
         std::fs::write(gate.join("reading"), session.active_leaf_id.as_deref().unwrap())?;
         tokio::task::block_in_place(|| -> Result<()> {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);

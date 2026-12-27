@@ -231,16 +231,18 @@ try{
    const lines=name=>log.filter(l=>l.startsWith(name+' '+target+' ')).map(l=>l.split(' ').slice(2))
    const reads=lines('READ_TX').map(r=>r.map(Number)),updates=lines('WRITE_TX').map(r=>r.map(Number))
    const reasons=lines('VISIT').map(r=>r[4])
-   const pages=JSON.parse(readFileSync(output))
+   const {pages,committed}=JSON.parse(readFileSync(output))
+   assert.deepEqual(lines('LEAVES'),[[activeLeafId,committed]])
+   assert.notEqual(activeLeafId,committed)
    assert.equal(pages.length,4)
    assert.equal(reads.length,4)
    assert.equal(updates.length,17)
    assert.deepEqual(reasons,['first','extended','leaf','first'])
    assert(reads[0][0]<updates[0][1]&&updates[0][2]<reads[0][1])
-   console.log('SNAPSHOT',JSON.stringify({reads,updates,reasons,hashes:pages.map(p=>p.hash)}))
+   console.log('SNAPSHOT',JSON.stringify({reads,updates,reasons,leaves:[activeLeafId,committed],hashes:pages.map(p=>p.hash)}))
   }
   report({step:1})
-  report({phase:'capacity',step:0,of:4,unit:'rotations'})
+  report({phase:'capacity',step:0,of:5,unit:'checks'})
   delete orx.env.ORX_BENCH_GATE
   delete orx.env.ORX_BENCH_SESSION
   async function fill(route,length,excluded=[]){
@@ -257,10 +259,10 @@ try{
   }
   let rotations=0
   const digests=new Map()
-  async function rotate(rotation){
+  async function rotate(rotation,serial=false){
    await orx.restart('SIGTERM',{binary:binary('next')})
    const input=resolve(orx.root,'plan.json'),output=resolve(orx.root,'cap-'+rotations+'.json')
-   writeFileSync(input,JSON.stringify({rotation,limit:10}))
+   writeFileSync(input,JSON.stringify({rotation,serial,limit:10}))
    const offset=await invoke(await create(),'Rotate '+rotations,input,output)
    const pages=JSON.parse(readFileSync(output))
    const lines=readFileSync(orx.log,'utf8').slice(offset).split('\n')
@@ -273,15 +275,17 @@ try{
     if(digests.has(key))assert.equal(digests.get(key),digest)
     digests.set(key,digest)
     const misses=log.flatMap((l,j)=>j&&l[3]==='0'?[[j*10,l[6]]]:[])
-    return {digest,hits:sum(log.map(l=>Number(l[3]))),rows:sum(log.map(l=>Number(l[4]))),pages:log.length,misses}
+    return {digest,hits:sum(log.map(l=>Number(l[3]))),rows:sum(log.map(l=>Number(l[4]))),pages:log.length,misses,ms:sum(pages[i].map(r=>r.elapsed))}
    })
    const rss=smoke?null:Number(readFileSync('/proc/'+orx.pid()+'/status','utf8').match(/^VmHWM:\s+(\d+) kB/m)[1])/1024
-   console.log('CAPACITY',JSON.stringify({sessions:rotation.length,length:rotation[0].ids.length,stats,rss}))
+   console.log('CAPACITY',JSON.stringify({sessions:rotation.length,length:rotation[0].ids.length,serial,stats,rss}))
    report({step:++rotations})
   }
   await rotate([{chatId,ids},second])
   const targetSize=smoke?64:5000
-  await rotate([await fill(path,targetSize,other),await fill(pathB,targetSize,additions.map(m=>m.id))])
+  const pair=[await fill(path,targetSize,other),await fill(pathB,targetSize,additions.map(m=>m.id))]
+  await rotate(pair,true)
+  await rotate(pair)
   const small=[]
   for(let i=0;i<9;i++)small.push(await fill(await create(),smoke?11:21))
   await rotate(small.slice(0,8))
