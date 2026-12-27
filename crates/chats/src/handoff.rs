@@ -4,7 +4,6 @@ use std::fmt::Write;
 use crate::attachments::{attachment_path, attachments_dir, stays_in_attachments_dir};
 use crate::db::ChatsDb;
 use crate::delegation;
-use crate::forks::active_path;
 use agents::transcript::WirePart;
 use store::{Store, StoredChatSession};
 use system::error::Result;
@@ -66,15 +65,21 @@ fn write_inputs(text: &mut String, parts: &[WirePart]) {
     }
 }
 
+fn minimum_request_bytes(id: &str) -> usize {
+    id.len().min(delegation::REF_LEN) + " :\n\n\n".len()
+}
+
 pub fn branch_snapshot(store: &Store, parent: &str, leaf: &str) -> Result<String> {
     let bytes = budget(None);
     let read = store.begin_read()?;
     let mut minimum = 0;
     let mut index_bytes = 0;
-    let path = turns::db::branch_metadata_until(store, parent, leaf, |id| {
-        let len = id.len().min(delegation::REF_LEN);
-        minimum += len + " :\n\n\n".len();
-        index_bytes += len + 1;
+    let path = turns::db::branch_metadata_until(store, parent, leaf, |row| {
+        if row.role != "user" {
+            return false;
+        }
+        minimum += minimum_request_bytes(&row.id);
+        index_bytes += row.id.len().min(delegation::REF_LEN) + 1;
         index_bytes - 1 > bytes
     })?;
     if path.is_empty() {
@@ -340,6 +345,57 @@ pub fn position_for(store: &Store, session: &StoredChatSession) -> Result<Positi
     Ok(position)
 }
 
+struct ContextHistory {
+    path: Vec<StoredChatMessage>,
+    index: Option<Vec<store_sql::ChatAncestor>>,
+    pending: Option<delegation::PendingPrompt>,
+}
+
+fn context_history(
+    store: &Store,
+    session: &StoredChatSession,
+    prompt: Option<&str>,
+    since: Option<&str>,
+    has_prior: bool,
+    bytes: usize,
+) -> Result<ContextHistory> {
+    let read = store.begin_read()?;
+    let pending = delegation::pending_prompt(store, &session.id)?;
+    let mut index = None;
+    let path = if let Some(leaf) = session.active_leaf_id.as_deref() {
+        let mut rows = turns::db::branch_metadata_until(store, &session.id, leaf, |row| {
+            pending.is_none() && Some(row.id.as_str()) == since
+        })?;
+        if rows.is_empty() {
+            turns::Turns::messages(store, &session.id)?
+        } else {
+            if pending.is_none() && !has_prior {
+                let confirmed = usize::from(Some(rows[0].id.as_str()) == since);
+                let tail = &rows[confirmed..];
+                let minimum = tail
+                    .iter()
+                    .filter(|m| m.role == "user" && Some(m.id.as_str()) != prompt)
+                    .map(|m| minimum_request_bytes(&m.id))
+                    .sum::<usize>();
+                if minimum > bytes {
+                    let mut refs = rows.split_off(confirmed);
+                    refs.retain(|m| m.role != "user" || Some(m.id.as_str()) != prompt);
+                    index = Some(refs);
+                }
+            }
+            turns::db::load_branch_messages(store, &session.id, &rows)?
+        }
+    } else {
+        Vec::new()
+    };
+    read.commit()?;
+    Ok(ContextHistory {
+        path,
+        index,
+        pending,
+    })
+}
+
 pub fn context(
     owners: store::Owners,
     store: &Store,
@@ -348,31 +404,36 @@ pub fn context(
     since: Option<&str>,
     context_window: Option<u64>,
 ) -> Result<String> {
-    let messages = turns::Turns::messages(store, &session.id)?;
-    let path = session
-        .active_leaf_id
-        .as_deref()
-        .map(|leaf| active_path(&messages, Some(leaf)))
-        .unwrap_or_default();
-    let seen = since.and_then(|id| path.iter().position(|message| message.id == id));
     let prior = if since.is_none() {
         crate::forks::effective_bootstrap_context(store, session)?
     } else {
         None
     };
+    let ContextHistory {
+        path,
+        index,
+        pending,
+    } = context_history(
+        store,
+        session,
+        prompt,
+        since,
+        prior.is_some(),
+        budget(context_window),
+    )?;
+    let seen = since.and_then(|id| path.iter().position(|message| message.id == id));
     let compacted_after = if seen.is_none() && prior.is_some() {
         path.iter()
-            .rposition(|message| turns::transcript::is_reseeded_compaction(message))
+            .rposition(turns::transcript::is_reseeded_compaction)
     } else {
         None
     };
     let start = seen.or(compacted_after).map_or(0, |index| index + 1);
     let selected: Vec<_> = path[start..]
         .iter()
-        .copied()
         .filter(|message| message.role != "user" || Some(message.id.as_str()) != prompt)
         .collect();
-    if selected.is_empty() && prior.is_none() {
+    if selected.is_empty() && prior.is_none() && index.is_none() {
         return Ok(String::new());
     }
     let mut state = format!("Chat: `{}`\n", session.id);
@@ -424,7 +485,7 @@ pub fn context(
     for queued in ChatsDb(store).list_queued_chat_messages_for_session(&session.id)? {
         let _ = writeln!(state, "Queued message: {}", queued.id);
     }
-    if let Some(prompt) = delegation::pending_prompt(store, &session.id)? {
+    if let Some(prompt) = pending {
         if let Some(message) = path.iter().find(|message| {
             stored_to_wire(message)
                 .parts
@@ -461,7 +522,7 @@ pub fn context(
          State now:\n{state}\nConversation (oldest first):\n",
         session.harness,
         if let Some(index) = seen {
-            let message = path[index];
+            let message = &path[index];
             format!(
                 "Your native session already contains the conversation through {}, your last reply as {}. \
                  The assistant replies in that native session are yours; this is what happened since.\n\n\
@@ -476,10 +537,17 @@ pub fn context(
         }
     );
     let footer = "</orx-handoff>";
-    let transcript = snapshot(
-        selected,
-        budget(context_window).saturating_sub(header.len() + footer.len()),
-    );
+    let bytes = budget(context_window).saturating_sub(header.len() + footer.len());
+    let transcript = match index {
+        Some(refs) => request_index(
+            refs.iter()
+                .filter(|m| m.role == "user")
+                .map(|m| m.id.as_str()),
+            refs.last().map_or("", |m| m.id.as_str()),
+            bytes,
+        ),
+        None => snapshot(selected, bytes),
+    };
     Ok(shorten(
         &format!("{header}{transcript}{footer}"),
         budget(context_window),

@@ -257,7 +257,7 @@ pub fn branch_metadata_until(
     store: &Store,
     session: &str,
     leaf: &str,
-    mut stop: impl FnMut(&str) -> bool,
+    mut stop: impl FnMut(&store_sql::ChatAncestor) -> bool,
 ) -> Result<Vec<store_sql::ChatAncestor>> {
     let mut path = Vec::new();
     walk_branch_until(
@@ -267,7 +267,7 @@ pub fn branch_metadata_until(
         BRANCH_PAGE,
         &mut HashSet::new(),
         |row| {
-            let done = row.role == "user" && stop(&row.id);
+            let done = stop(&row);
             path.push(row);
             done
         },

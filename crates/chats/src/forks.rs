@@ -204,18 +204,7 @@ impl Chats {
             .ok_or_else(|| anyhow!("chat session not found"))?;
         self.leave_branch(&session).await?;
         let (native, at) = if forks_at_message(&session.harness) {
-            path.iter()
-                .filter(|message| {
-                    message.role == "assistant"
-                        && message.native_harness.as_ref() == Some(&session.harness)
-                })
-                .find_map(|message| {
-                    Some((
-                        message.result_native_session_id.clone()?,
-                        message.result_native_message_id.clone()?,
-                    ))
-                })
-                .unzip()
+            native_fork_point(path.iter(), &session.harness).unzip()
         } else if fresh_branches(owners, &session) {
             (None, None)
         } else {
@@ -311,6 +300,22 @@ pub fn forks_at_message(harness: &agents::Harness) -> bool {
     agents::agent(harness).is_some_and(|agent| agent.spec().caps.forks_at_message)
 }
 
+pub fn native_fork_point<'a>(
+    newest_first: impl Iterator<Item = &'a turns::db::BranchMessage>,
+    harness: &agents::Harness,
+) -> Option<(String, String)> {
+    newest_first
+        .filter(|message| {
+            message.role == "assistant" && message.native_harness.as_ref() == Some(harness)
+        })
+        .find_map(|message| {
+            Some((
+                message.result_native_session_id.clone()?,
+                message.result_native_message_id.clone()?,
+            ))
+        })
+}
+
 pub fn fork_point(
     messages: &[StoredChatMessage],
     harness: &agents::Harness,
@@ -356,19 +361,28 @@ pub fn active_path<'a>(
     messages: &'a [StoredChatMessage],
     leaf: Option<&str>,
 ) -> Vec<&'a StoredChatMessage> {
+    active_path_by(messages, leaf, |m| &m.id, |m| m.parent_id.as_deref())
+}
+
+pub fn active_path_by<'a, T>(
+    messages: &'a [T],
+    leaf: Option<&str>,
+    key: fn(&T) -> &str,
+    parent_id: fn(&T) -> Option<&str>,
+) -> Vec<&'a T> {
     let mut earlier = messages.iter().rev();
-    let Some(mut current) = leaf.and_then(|id| earlier.find(|m| m.id == id)) else {
+    let Some(mut current) = leaf.and_then(|id| earlier.find(|m| key(m) == id)) else {
         return messages.iter().collect();
     };
     let mut path = vec![current];
     let mut index = None;
-    while let Some(parent) = current.parent_id.as_deref() {
-        let found = earlier.find(|m| m.id == parent).or_else(|| {
+    while let Some(parent) = parent_id(current) {
+        let found = earlier.find(|m| key(m) == parent).or_else(|| {
             let by_id = index.get_or_insert_with(|| {
                 let mut rows: std::collections::HashMap<_, _> =
-                    messages.iter().map(|m| (m.id.as_str(), m)).collect();
+                    messages.iter().map(|m| (key(m), m)).collect();
                 for row in &path {
-                    rows.remove(row.id.as_str());
+                    rows.remove(key(row));
                 }
                 rows
             });

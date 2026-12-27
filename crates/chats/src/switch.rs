@@ -6,7 +6,7 @@ use serde_json::json;
 
 use crate::db::ChatsDb;
 use crate::db::StoredQueuedChatMessage;
-use crate::forks::{active_path, fork_point, forks_at_message};
+use crate::forks::{active_path_by, forks_at_message, native_fork_point};
 use crate::queue::{new_queued_id, QueuedMessage};
 use crate::{
     client_turn_conflict, handoff, message_request_hash, message_transcript, Chats,
@@ -133,29 +133,29 @@ impl Chats {
         {
             agent.permission_mode = Some("plan".into());
         }
-        let messages = turns::Turns::messages(&store, session_id)?;
-        let (resume, fork_at) = if forks_at_message(&agent.harness) {
-            fork_point(&messages, &agent.harness, session.active_leaf_id.as_deref()).unzip()
-        } else {
-            let path = session
-                .active_leaf_id
-                .as_deref()
-                .map(|leaf| active_path(&messages, Some(leaf)))
-                .unwrap_or_default();
-            let resume = if session.harness == agent.harness {
-                session.native_session_id.clone()
+        let forks = forks_at_message(&agent.harness);
+        let (resume, fork_at) = if !forks && session.harness == agent.harness {
+            (session.native_session_id.clone(), None)
+        } else if let Some(leaf) = session.active_leaf_id.as_deref() {
+            let rows = turns::db::branch_rows(&store, session_id)?;
+            let mut path = active_path_by(&rows, Some(leaf), |m| &m.id, |m| m.parent_id.as_deref())
+                .into_iter()
+                .rev();
+            if forks {
+                native_fork_point(path, &agent.harness).unzip()
             } else {
-                path.iter()
-                    .rev()
+                let resume = path
                     .find(|message| message.native_harness.as_ref() == Some(&agent.harness))
                     .and_then(|message| {
                         message
                             .result_native_session_id
                             .clone()
-                            .or(message.base_native_session_id.clone())
-                    })
-            };
-            (resume, None)
+                            .or_else(|| message.base_native_session_id.clone())
+                    });
+                (resume, None)
+            }
+        } else {
+            (None, None)
         };
         let mut part = WirePart::tool("provider_switch", handoff::SWITCH_TOOL, "completed", None);
         part.state.as_mut().unwrap().input = Some(json!({

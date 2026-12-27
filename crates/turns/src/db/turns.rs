@@ -517,7 +517,7 @@ impl MessageWrites<'_> {
 #[diesel(table_name = schema::chat_messages, check_for_backend(diesel::sqlite::Sqlite))]
 pub struct BranchMessage {
     pub id: String,
-    parent_id: Option<String>,
+    pub parent_id: Option<String>,
     pub role: String,
     pub base_native_session_id: Option<String>,
     pub result_native_session_id: Option<String>,
@@ -569,15 +569,18 @@ pub fn visit_branch_until(
     Ok(())
 }
 
-pub fn branch_to_root(store: &Store, session: &str, selected: &str) -> Result<Vec<BranchMessage>> {
+pub fn branch_rows(store: &Store, session: &str) -> Result<Vec<BranchMessage>> {
     use schema::chat_messages as m;
-    use std::collections::HashMap;
-
-    let rows = m::table
+    Ok(m::table
         .filter(m::session_id.eq(session))
         .order((m::created_at.asc(), store_sql::rowid(m::table).asc()))
         .select(BranchMessage::as_select())
-        .load(&mut *store.conn())?;
+        .load(&mut *store.conn())?)
+}
+
+pub fn branch_to_root(store: &Store, session: &str, selected: &str) -> Result<Vec<BranchMessage>> {
+    use std::collections::HashMap;
+    let rows = branch_rows(store, session)?;
     let mut children = HashMap::new();
     for row in &rows {
         if let Some(parent) = row.parent_id.as_deref() {
