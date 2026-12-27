@@ -28,6 +28,16 @@ try{
  const project=await orx.createProject('read-pages')
  const create=async()=>'/api/chat/sessions/'+(await orx.api('/api/chat/sessions',{projectId:project.id})).session.id
  const path=await create(),writer=await create(),chatId=path.split('/').at(-1)
+ async function select(path,leafId){
+  assert.equal((await orx.api(path+'/branch',{leafId})).activeLeafId,leafId)
+  for(let n=0;;n++){
+   const {session}=await orx.api(path)
+   assert.equal(session.activeLeafId,leafId)
+   if(!session.busy)return
+   assert(n<300,'branch still busy '+leafId)
+   await delay(50)
+  }
+ }
  async function invoke(reader,title,input,output){
   const command=[process.execPath,resolve(import.meta.dirname,'client.mjs'),input,output].map(shell).join(' ')
   agent.script(title,[{run:command},{say:'Read complete.'}])
@@ -64,13 +74,13 @@ try{
      assert.equal(fork[1].parentId,fork[0].id)
      other.push(...fork.map(m=>m.id))
     }else{
-     await orx.api(path+'/branch',{leafId:other.at(-1)})
+     await select(path,other.at(-1))
      await orx.api(path+'/shell',{command:'echo discarded'})
      const side=await orx.api(path+'/messages')
      assert.equal(side.messages.at(-1).parentId,other.at(-1))
      other.push(side.activeLeafId)
     }
-    await orx.api(path+'/branch',{leafId:activeLeafId})
+    await select(path,activeLeafId)
    }
    if(seeded%32===0||seeded===count)report({step:seeded-initial})
   }
@@ -214,7 +224,7 @@ try{
     }
    }
   }
-  assert.equal((await orx.api(pathB+'/branch',{leafId:original.at(-1).id})).activeLeafId,original.at(-1).id)
+  await select(pathB,original.at(-1).id)
   report({phase:'snapshot',step:0,of:1,unit:'checks'})
   orx.env.ORX_BENCH_MODE='next'
   const gate=orx.root

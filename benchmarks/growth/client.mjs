@@ -135,7 +135,18 @@ try{
   assert.equal(hash(again.result.content[0].text),results[0].hash)
   const change=async leafId=>{
    const response=await fetch(url+'/api/chat/sessions/'+chatId+'/branch',{method:'POST',headers:{origin:url,'content-type':'application/json'},body:JSON.stringify({leafId})})
-   assert.equal(response.status,200,await response.text())
+   const body=await response.text()
+   assert.equal(response.status,200,body)
+   assert.equal(JSON.parse(body).activeLeafId,leafId)
+   for(let n=0;;n++){
+    const state=await fetch(url+'/api/chat/sessions/'+chatId,{headers:{origin:url}})
+    assert.equal(state.status,200)
+    const {session}=await state.json()
+    assert.equal(session.activeLeafId,leafId)
+    if(!session.busy)break
+    assert(n<300,'branch still busy '+leafId)
+    await delay(50)
+   }
   }
   await change(side.leaf)
   await change(side.activeLeafId)
