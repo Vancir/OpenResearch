@@ -225,6 +225,50 @@ pub fn branch_message_ids(store: &Store, leaf: &str, session_id: &str) -> Result
     .collect())
 }
 
+fn read_branch<T>(
+    leaf: &str,
+    mut read: impl FnMut(&str) -> QueryResult<Option<T>>,
+    parent: impl Fn(&T) -> Option<&str>,
+) -> QueryResult<Vec<T>> {
+    let mut seen = HashSet::new();
+    let mut path = Vec::new();
+    let mut next = Some(leaf.to_owned());
+    while let Some(id) = next {
+        if !seen.insert(id.clone()) {
+            break;
+        }
+        let Some(row) = read(&id)? else {
+            break;
+        };
+        next = parent(&row).map(str::to_owned);
+        path.push(row);
+    }
+    path.reverse();
+    Ok(path)
+}
+
+pub fn branch_messages(
+    store: &Store,
+    session: &str,
+    leaf: &str,
+) -> Result<Vec<super::StoredChatMessage>> {
+    use super::schema::chat_messages as m;
+    store.conn().transaction(|conn| {
+        Ok(read_branch(
+            leaf,
+            |id| {
+                m::table
+                    .find(id)
+                    .filter(m::session_id.eq(session))
+                    .select(super::StoredChatMessage::as_select())
+                    .first(conn)
+                    .optional()
+            },
+            |row| row.parent_id.as_deref(),
+        )?)
+    })
+}
+
 pub fn long_branch_user_ids(
     store: &Store,
     session: &str,
@@ -232,32 +276,34 @@ pub fn long_branch_user_ids(
     threshold: usize,
 ) -> Result<Option<Vec<String>>> {
     use super::schema::chat_messages as m;
-    let messages = m::table.filter(m::session_id.eq(session));
-    let mut conn = store.conn();
-    if messages
-        .select(m::created_at)
-        .offset(threshold as i64)
-        .first::<i64>(&mut *conn)
-        .optional()?
-        .is_none()
-    {
-        return Ok(None);
-    }
-    let mut links = messages
-        .select((m::id, (m::parent_id, m::role.eq("user"))))
-        .load::<(String, (Option<String>, bool))>(&mut *conn)?
-        .into_iter()
-        .collect::<HashMap<_, _>>();
-    let mut users = Vec::new();
-    let mut next = Some(leaf.to_owned());
-    while let Some((id, (parent, user))) = next.and_then(|id| links.remove_entry(&id)) {
-        if user {
-            users.push(id);
+    store.conn().transaction(|conn| {
+        let messages = m::table.filter(m::session_id.eq(session));
+        if messages
+            .select(m::created_at)
+            .offset(threshold as i64)
+            .first::<i64>(conn)
+            .optional()?
+            .is_none()
+        {
+            return Ok(None);
         }
-        next = parent;
-    }
-    users.reverse();
-    Ok((users.len() > threshold).then_some(users))
+        let path = read_branch(
+            leaf,
+            |id| {
+                messages
+                    .filter(m::id.eq(id))
+                    .select((m::id, m::parent_id, m::role.eq("user")))
+                    .first::<(String, Option<String>, bool)>(conn)
+                    .optional()
+            },
+            |row| row.1.as_deref(),
+        )?;
+        let users: Vec<_> = path
+            .into_iter()
+            .filter_map(|(id, _, user)| user.then_some(id))
+            .collect();
+        Ok((users.len() > threshold).then_some(users))
+    })
 }
 
 pub fn foreign_message_harnesses(

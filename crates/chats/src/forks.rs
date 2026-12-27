@@ -441,14 +441,11 @@ pub fn effective_bootstrap_context(
     {
         return Ok(side_chat_prompt(parent, index));
     }
-    let messages = turns::Turns::messages(store, parent)?;
-    if !messages.iter().any(|message| &message.id == leaf) {
+    let messages = turns::db::branch_messages(store, parent, leaf)?;
+    if messages.is_empty() {
         return Err(anyhow!("side chat parent context is unavailable"));
     }
-    Ok(side_chat_context(
-        parent,
-        active_path(&messages, Some(leaf)),
-    ))
+    Ok(side_chat_context(parent, &messages))
 }
 
 fn side_chat_session(store: &Store, parent: &StoredChatSession) -> Result<StoredChatSession> {
