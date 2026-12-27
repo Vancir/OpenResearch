@@ -290,13 +290,12 @@ pub struct LatestTurn {
     pub updated_at: i64,
 }
 
-pub fn latest_turns(
-    store: &Store,
-    sessions: &[&str],
-) -> Result<std::collections::HashMap<String, LatestTurn>> {
+fn latest_by_session<'a>(
+    sessions: &'a [&'a str],
+) -> super::schema::chat_turns::BoxedQuery<'a, diesel::sqlite::Sqlite> {
     use super::schema::{chat_turns as t, turn_sessions as s};
     let newest = diesel::alias!(super::schema::chat_turns as newest);
-    Ok(t::table
+    t::table
         .filter(
             t::id.nullable().eq_any(
                 s::table.filter(s::session_id.eq_any(sessions)).select(
@@ -312,6 +311,38 @@ pub fn latest_turns(
                 ),
             ),
         )
+        .into_boxed()
+}
+
+#[derive(Queryable)]
+pub struct TurnSummary {
+    pub state: String,
+    pub created_at: i64,
+    pub error_kind: Option<String>,
+    pub error_message: Option<String>,
+}
+
+pub fn latest_turn_summaries(
+    store: &Store,
+    sessions: &[&str],
+) -> Result<std::collections::HashMap<String, TurnSummary>> {
+    use super::schema::chat_turns as t;
+    Ok(latest_by_session(sessions)
+        .select((
+            t::session_id,
+            (t::state, t::created_at, t::error_kind, t::error_message),
+        ))
+        .load::<(String, TurnSummary)>(&mut *store.conn())?
+        .into_iter()
+        .collect())
+}
+
+pub fn latest_turns(
+    store: &Store,
+    sessions: &[&str],
+) -> Result<std::collections::HashMap<String, LatestTurn>> {
+    use super::schema::chat_turns as t;
+    Ok(latest_by_session(sessions)
         .select((
             t::session_id,
             (t::id, t::state, t::assistant_message_id, t::updated_at),
