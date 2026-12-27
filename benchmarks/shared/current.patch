@@ -1,0 +1,139 @@
+diff --git a/crates/turns/src/db/transcript.rs b/crates/turns/src/db/transcript.rs
+index fdebe65d..7369f9b0 100644
+--- a/crates/turns/src/db/transcript.rs
++++ b/crates/turns/src/db/transcript.rs
+@@ -2 +2 @@ use std::collections::HashMap;
+-use std::sync::{Mutex, PoisonError};
++use std::sync::{Arc, Mutex, PoisonError};
+@@ -13,0 +14 @@ const MAX_APPENDED: i64 = 8;
++const MAX_BLOCK: usize = 4096 * 7 / 8;
+@@ -17 +18 @@ struct PathIndex {
+-    messages: HashMap<Uuid, i64>,
++    messages: [HashMap<Uuid, i64>; 3],
+@@ -32 +33 @@ impl PathIndex {
+-            Some(key) => self.messages.get(&key),
++            Some(key) => self.messages.iter().find_map(|block| block.get(&key)),
+@@ -40 +41,12 @@ impl PathIndex {
+-            return *self.messages.entry(key).or_insert(position) == position;
++            let mut target = 0;
++            for (index, block) in self.messages.iter().enumerate() {
++                if let Some(previous) = block.get(&key) {
++                    return *previous == position;
++                }
++                target = index;
++                if block.len() < MAX_BLOCK {
++                    break;
++                }
++            }
++            self.messages[target].insert(key, position);
++            return true;
+@@ -55 +67 @@ struct Continuation {
+-    path: PathIndex,
++    path: Arc<Mutex<PathIndex>>,
+@@ -67 +79 @@ impl Continuation {
+-    ) -> Result<Option<(PathIndex, i64)>> {
++    ) -> Result<Option<(Arc<Mutex<PathIndex>>, i64)>> {
+@@ -79 +91,12 @@ impl Continuation {
+-            recent.remove(index)
++            let entry = recent.remove(index);
++            if entry.leaf == leaf {
++                let path = Arc::clone(&entry.path);
++                recent.push(entry);
++                drop(recent);
++                let position = path
++                    .lock()
++                    .unwrap_or_else(PoisonError::into_inner)
++                    .position(before.unwrap_or(leaf));
++                return Ok(position.map(|position| (path, position)));
++            }
++            entry
+@@ -81 +104 @@ impl Continuation {
+-        let Some(position) = entry.path.position(before.unwrap_or(leaf)) else {
++        let Some(path) = Arc::get_mut(&mut entry.path) else {
+@@ -84 +107,2 @@ impl Continuation {
+-        if !entry.reaches_previous_leaf(store, leaf)? {
++        let path = path.get_mut().unwrap_or_else(PoisonError::into_inner);
++        let Some(position) = path.position(before.unwrap_or(leaf)) else {
+@@ -86,10 +110,2 @@ impl Continuation {
+-        }
+-        Ok(Some((entry.path, position)))
+-    }
+-
+-    fn reaches_previous_leaf(&mut self, store: &Store, leaf: &str) -> Result<bool> {
+-        if leaf == self.leaf {
+-            return Ok(true);
+-        }
+-        let rows =
+-            store_sql::chat_ancestor_page(&mut store.conn(), &self.session, leaf, MAX_APPENDED)?;
++        };
++        let rows = store_sql::chat_ancestor_page(&mut store.conn(), session, leaf, MAX_APPENDED)?;
+@@ -98 +114 @@ impl Continuation {
+-            .position(|row| row.parent_id.as_deref() == Some(&self.leaf))
++            .position(|row| row.parent_id.as_deref() == Some(&entry.leaf))
+@@ -100 +116 @@ impl Continuation {
+-            return Ok(false);
++            return Ok(None);
+@@ -103,3 +119,3 @@ impl Continuation {
+-            self.path.head -= 1;
+-            if !self.path.visit(&row.id, self.path.head) {
+-                return Ok(false);
++            path.head -= 1;
++            if !path.visit(&row.id, path.head) {
++                return Ok(None);
+@@ -108 +124 @@ impl Continuation {
+-        Ok(true)
++        Ok(Some((entry.path, position)))
+@@ -115,0 +132 @@ impl Continuation {
++        let path = self.path.lock().unwrap_or_else(PoisonError::into_inner);
+@@ -116,0 +134,2 @@ impl Continuation {
++            + size_of::<Mutex<PathIndex>>()
++            + 2 * size_of::<usize>()
+@@ -119,3 +138,3 @@ impl Continuation {
+-            + table_bytes(&self.path.messages)
+-            + table_bytes(&self.path.other)
+-            + self.path.text_bytes
++            + path.messages.iter().map(table_bytes).sum::<usize>()
++            + table_bytes(&path.other)
++            + path.text_bytes
+@@ -125,3 +143,0 @@ impl Continuation {
+-        if self.estimated_bytes() > CACHE_BYTES {
+-            return;
+-        }
+@@ -129,5 +145,3 @@ impl Continuation {
+-        recent.retain(|entry| entry.session != self.session);
+-        recent.push(self);
+-        let mut bytes: usize = recent.iter().map(Self::estimated_bytes).sum();
+-        while recent.len() > MAX_CONTINUATIONS || bytes > CACHE_BYTES {
+-            bytes -= recent.remove(0).estimated_bytes();
++        recent.retain(|entry| entry.scope != self.scope || entry.session != self.session);
++        if self.estimated_bytes() <= CACHE_BYTES {
++            recent.push(self);
+@@ -134,0 +149,12 @@ impl Continuation {
++        let mut bytes = 0;
++        let keep = recent
++            .iter()
++            .rev()
++            .take(MAX_CONTINUATIONS)
++            .take_while(|entry| {
++                bytes += entry.estimated_bytes();
++                bytes <= CACHE_BYTES
++            })
++            .count();
++        let discard = recent.len() - keep;
++        recent.drain(..discard);
+@@ -155 +181 @@ pub fn transcript_page(
+-    let (mut path, mut position) = resume.unwrap_or_default();
++    let (path, mut position) = resume.unwrap_or_default();
+@@ -179 +205,5 @@ pub fn transcript_page(
+-            if !path.visit(&row.id, position) {
++            if !path
++                .lock()
++                .unwrap_or_else(PoisonError::into_inner)
++                .visit(&row.id, position)
++            {
+@@ -208,2 +237,0 @@ pub fn transcript_page(
+-    page.reverse();
+-    let messages = load_branch_messages(store, session, &page)?;
+@@ -220,0 +249,2 @@ pub fn transcript_page(
++    page.reverse();
++    let messages = load_branch_messages(store, session, &page)?;
