@@ -225,42 +225,6 @@ pub fn branch_message_ids(store: &Store, leaf: &str, session_id: &str) -> Result
     .collect())
 }
 
-pub fn branch_messages_until(
-    store: &Store,
-    session: &str,
-    leaf: &str,
-    stop: impl Fn(&super::StoredChatMessage) -> bool,
-) -> Result<Vec<super::StoredChatMessage>> {
-    use super::schema::chat_messages as m;
-    store.conn().transaction(|conn| {
-        let mut seen = HashSet::new();
-        let mut path = Vec::new();
-        let mut next = Some(leaf.to_owned());
-        while let Some(id) = next {
-            if !seen.insert(id.clone()) {
-                break;
-            }
-            let Some(row) = m::table
-                .find(id)
-                .filter(m::session_id.eq(session))
-                .select(super::StoredChatMessage::as_select())
-                .first(conn)
-                .optional()?
-            else {
-                break;
-            };
-            next = if stop(&row) {
-                None
-            } else {
-                row.parent_id.clone()
-            };
-            path.push(row);
-        }
-        path.reverse();
-        Ok(path)
-    })
-}
-
 pub(super) const BRANCH_PAGE: usize = 256;
 
 pub(super) fn walk_branch_until(

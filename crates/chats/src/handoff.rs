@@ -285,43 +285,40 @@ pub fn position_for(store: &Store, session: &StoredChatSession) -> Result<Positi
     };
     let snapshot = store.begin_read()?;
     let unconfirmed = turns::db::unconfirmed_chat_replies(store, &session.id)?;
-    let confirmed = |message: &StoredChatMessage| {
-        message.role == "assistant"
-            && message.native_harness.as_ref().unwrap_or(&session.harness) == &session.harness
-            && session.native_session_id.is_some()
-            && message.result_native_session_id == session.native_session_id
-            && (session.native_fork_at.is_none()
-                || message.result_native_message_id == session.native_fork_at)
-            && !unconfirmed.contains(&message.id)
-    };
-    let messages = if session.native_session_id.is_some() {
-        turns::db::branch_messages_until(store, &session.id, leaf, confirmed)?
-    } else {
-        Vec::new()
-    };
-    let history;
-    let path = if messages.is_empty() {
-        history = turns::Turns::messages(store, &session.id)?;
-        active_path(&history, Some(leaf))
-    } else {
-        messages.iter().collect()
-    };
-    snapshot.commit()?;
-
     let mut position = Position::default();
-    for message in path.into_iter().rev() {
-        if confirmed(message) {
-            position.since = Some(message.id.clone());
-            break;
-        }
-        position.switched |= message
-            .native_harness
-            .as_ref()
-            .is_some_and(|harness| *harness != session.harness);
-        if position.context_window.is_some() {
-            continue;
-        }
-        if let Some(part) = stored_to_wire(message)
+    let mut candidates = Vec::new();
+    turns::db::visit_branch_until(
+        store,
+        &session.id,
+        leaf,
+        SWITCH_TOOL,
+        |message, possible| {
+            let foreign = message
+                .native_harness
+                .as_ref()
+                .is_some_and(|harness| *harness != session.harness);
+            if message.role == "assistant"
+                && !foreign
+                && session.native_session_id.is_some()
+                && message.result_native_session_id == session.native_session_id
+                && (session.native_fork_at.is_none()
+                    || message.result_native_message_id == session.native_fork_at)
+                && !unconfirmed.contains(&message.id)
+            {
+                position.since = Some(message.id.clone());
+                return true;
+            }
+            position.switched |= foreign;
+            if possible {
+                candidates.push(message.id.clone());
+            }
+            false
+        },
+    )?;
+    for id in candidates {
+        let message = turns::Turns::message(store, &id)?
+            .ok_or_else(|| system::error::anyhow!("chat branch message unavailable"))?;
+        if let Some(part) = stored_to_wire(&message)
             .parts
             .into_iter()
             .find(|part| part.tool.as_deref() == Some(SWITCH_TOOL))
@@ -334,8 +331,12 @@ pub fn position_for(store: &Store, session: &StoredChatSession) -> Result<Positi
                     input["harness"].as_str() == Some(session.harness.to_string().as_str())
                 })
                 .and_then(|input| input["contextWindow"].as_u64());
+            if position.context_window.is_some() {
+                break;
+            }
         }
     }
+    snapshot.commit()?;
     Ok(position)
 }
 

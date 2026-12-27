@@ -525,6 +525,50 @@ pub struct BranchMessage {
     pub native_harness: Option<agents::Harness>,
 }
 
+pub fn visit_branch_until(
+    store: &Store,
+    session: &str,
+    leaf: &str,
+    tool: &str,
+    mut visit: impl FnMut(&BranchMessage, bool) -> bool,
+) -> Result<()> {
+    use diesel::sqlite::expression::dsl::{json_array_length, json_extract_string};
+    use schema::chat_messages as m;
+    let possible_tool = json_array_length(m::parts_json)
+        .ne(1)
+        .or(json_extract_string(m::parts_json, "$[0].tool").is(tool));
+    let rows = m::table
+        .filter(m::session_id.eq(session))
+        .select((BranchMessage::as_select(), possible_tool));
+    let mut conn = store.conn();
+    let mut seen = std::collections::HashSet::new();
+    let mut next = Some(leaf.to_owned());
+    while let Some(id) = next {
+        if !seen.insert(id.clone()) {
+            break;
+        }
+        let Some((message, possible)) = rows.filter(m::id.eq(id)).first(&mut *conn).optional()?
+        else {
+            if seen.len() == 1 {
+                for (message, possible) in rows
+                    .order((m::created_at.desc(), store_sql::rowid(m::table).desc()))
+                    .load(&mut *conn)?
+                {
+                    if visit(&message, possible) {
+                        break;
+                    }
+                }
+            }
+            break;
+        };
+        if visit(&message, possible) {
+            break;
+        }
+        next = message.parent_id;
+    }
+    Ok(())
+}
+
 pub fn branch_to_root(store: &Store, session: &str, selected: &str) -> Result<Vec<BranchMessage>> {
     use schema::chat_messages as m;
     use std::collections::HashMap;

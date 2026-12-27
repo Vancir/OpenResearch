@@ -22,9 +22,13 @@ test('returning to an ACP agent hides its old models until the handoff is comple
     return sessions.find((entry) => entry.id === session.id)?.nativeModels
   }
   await sendTurn('Choose a target.', 'Use the decoder.')
+  await orx.api(`${chat}/shell`, { command: 'printf provider_switch' })
+  await orx.api(`${chat}/shell`, { command: 'printf %015000d 1' })
+  expect(await orx.api(chat)).toMatchObject({ session: { nativeModels: [{ id: 'e2e' }] } })
   expect(await models()).toMatchObject([{ id: 'e2e' }])
   await orx.api(chat, { harness: 'codex' }, 'PATCH')
   await orx.api(chat, { harness: session.harness }, 'PATCH')
+  await orx.api(`${chat}/shell`, { command: 'echo pending' })
   expect(await models()).toBeNull()
   expect(await orx.api(chat)).toMatchObject({ session: { nativeConfiguration: null, nativeModels: null } })
   await sendTurn('Continue the sweep.', 'Sweep resumed.')
