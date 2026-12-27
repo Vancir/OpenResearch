@@ -1,0 +1,90 @@
+diff --git a/crates/chats/src/playbook.rs b/crates/chats/src/playbook.rs
+index 0e91d40e..e8e8ca11 100644
+--- a/crates/chats/src/playbook.rs
++++ b/crates/chats/src/playbook.rs
+@@ -5 +5 @@ use agents::PLAYBOOK_REL;
+-use projects::git::Repo;
++use projects::git::{ensure_session_worktree, SessionWorktree};
+@@ -179,4 +179 @@ fn append_director_playbook(playbook: String, swarm: &crate::db::StoredSwarm) ->
+-fn exclude_agent_files(hub: &Path) {
+-    let Ok(git_dir) = Repo::open(hub).common_git_dir() else {
+-        return;
+-    };
++fn exclude_agent_files(git_dir: &Path) {
+@@ -225,8 +222,4 @@ pub fn ensure_playbook(
+-    let workdir = projects::checkout(
+-        &store,
+-        owners,
+-        project,
+-        Some(session_id),
+-        projects::Create::Yes,
+-    )?
+-    .root;
++    let SessionWorktree {
++        root: workdir,
++        common_git_dir,
++    } = ensure_session_worktree(&store, owners, project, session_id.trim())?;
+@@ -253 +246 @@ pub fn ensure_playbook(
+-    exclude_agent_files(Path::new(&project.repo_path));
++    exclude_agent_files(&common_git_dir);
+diff --git a/crates/projects/src/git.rs b/crates/projects/src/git.rs
+index bda138cd..29f1552d 100644
+--- a/crates/projects/src/git.rs
++++ b/crates/projects/src/git.rs
+@@ -914 +914,6 @@ fn config_value(path: &Path, scope: &str, key: &str) -> Option<String> {
+-pub(crate) fn ensure_session_worktree(
++pub struct SessionWorktree {
++    pub root: PathBuf,
++    pub common_git_dir: PathBuf,
++}
++
++pub fn ensure_session_worktree(
+@@ -919 +924 @@ pub(crate) fn ensure_session_worktree(
+-) -> Result<PathBuf> {
++) -> Result<SessionWorktree> {
+@@ -921,2 +926,5 @@ pub(crate) fn ensure_session_worktree(
+-    if !Repo::open(repo_path).is_repository() {
+-        return Err(anyhow!("{} is not a Git repository", repo_path.display()));
++    if session_id.is_empty() {
++        return Ok(SessionWorktree {
++            root: crate::clone_checkout(project)?.root,
++            common_git_dir: Repo::open(repo_path).common_git_dir()?,
++        });
+@@ -929,2 +937,28 @@ pub(crate) fn ensure_session_worktree(
+-    git(Some(repo_path), &["rev-parse", "--verify", start_ref])?;
+-    ensure_worktree_from(repo_path, dir, start_ref, true)
++    let info = git(
++        Some(repo_path),
++        &[
++            "rev-parse",
++            "--is-inside-work-tree",
++            "--git-common-dir",
++            "--verify",
++            start_ref,
++        ],
++    );
++    let not_repo = || anyhow!("{} is not a Git repository", repo_path.display());
++    let info = info.map_err(|error| {
++        if Repo::open(repo_path).is_repository() {
++            error
++        } else {
++            not_repo()
++        }
++    })?;
++    let (common, _) = info
++        .strip_prefix("true\n")
++        .ok_or_else(not_repo)?
++        .rsplit_once('\n')
++        .filter(|(path, _)| !path.is_empty())
++        .ok_or_else(|| anyhow!("Missing Git directory for {}", repo_path.display()))?;
++    Ok(SessionWorktree {
++        root: ensure_worktree_from(repo_path, dir, start_ref, true)?,
++        common_git_dir: repo_path.join(common),
++    })
+diff --git a/crates/projects/src/lib.rs b/crates/projects/src/lib.rs
+index dba97983..066b79a2 100644
+--- a/crates/projects/src/lib.rs
++++ b/crates/projects/src/lib.rs
+@@ -149 +149 @@ pub fn checkout(
+-            root: git::ensure_session_worktree(store, owners, project, chat)?,
++            root: git::ensure_session_worktree(store, owners, project, chat)?.root,
