@@ -15,6 +15,7 @@ const MAX_BLOCK: usize = 4096 * 7 / 8;
 const STRIDE: i64 = 4;
 const DENSE_TAIL: i64 = BRANCH_PAGE as i64 / 2;
 const MIN_COMPACTION: i64 = BRANCH_PAGE as i64 * 2 - DENSE_TAIL;
+const _: () = assert!(DENSE_TAIL >= MAX_APPENDED);
 
 #[derive(Default)]
 struct PathIndex {
@@ -137,9 +138,6 @@ impl Continuation {
             return Ok(None);
         };
         let path = path.get_mut().unwrap_or_else(PoisonError::into_inner);
-        if path.sparse_until.is_some() {
-            return Ok(None);
-        }
         let Some(position) = path.position(before.unwrap_or(leaf)) else {
             return Ok(None);
         };
@@ -196,13 +194,12 @@ impl Continuation {
             recent.remove(0);
         }
         let mut bytes: usize = recent.iter().map(Self::estimated_bytes).sum();
-        for entry in recent.iter_mut() {
+        for index in 0..recent.len() {
             if bytes <= CACHE_BYTES {
                 break;
             }
-            let previous = entry.estimated_bytes();
-            if entry.compact() {
-                bytes = bytes - previous + entry.estimated_bytes();
+            if recent[index].compact() {
+                bytes = recent.iter().map(Self::estimated_bytes).sum();
             }
         }
         while bytes > CACHE_BYTES {
