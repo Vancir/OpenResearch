@@ -490,3 +490,40 @@ test('the chat header finds existing side chats once the first one is sent', asy
   await history.click()
   await expect(search).toBeFocused()
 })
+
+test('long replies follow the latest text until the reader scrolls up', async ({ page, project, agent }) => {
+  await project.open(page)
+  const thread = page.locator('.chat-thread')
+  const section = 'Measurement recorded. '.repeat(500)
+  for (let i = 1; i <= 4; i++) {
+    const prompt = `Summarize trial ${i}.`
+    const pause = `trial-${i}`
+    agent.script(prompt, [
+      { say: section + `**Checkpoint ${i}**` },
+      { hold: pause },
+      { say: ' ' + section + `**Finished ${i}**` },
+    ])
+    await send(page, prompt)
+    await agent.reached(pause)
+    let reading: number | undefined
+    try {
+      await expect(thread.getByText(`Checkpoint ${i}`, { exact: true })).toBeInViewport()
+      if (i === 4) {
+        await thread.hover()
+        await page.mouse.wheel(0, -520)
+        await expect.poll(() => thread.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeGreaterThan(400)
+        reading = await thread.evaluate(el => el.scrollTop)
+      }
+    } finally {
+      agent.release(pause)
+    }
+    const end = thread.getByText(`Finished ${i}`, { exact: true })
+    await expect(end).toBeAttached()
+    await expect(page.getByRole('button', { name: 'Stop', exact: true })).toBeHidden()
+    if (reading === undefined) await expect(end).toBeInViewport()
+    else {
+      await expect(end).not.toBeInViewport()
+      expect(Math.abs(await thread.evaluate(el => el.scrollTop) - reading)).toBeLessThanOrEqual(2)
+    }
+  }
+})
