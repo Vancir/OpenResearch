@@ -11,6 +11,7 @@ process.env.TEST_PARALLEL_INDEX='36'
 const {chromium}=createRequire(resolve('e2e/package.json'))('@playwright/test')
 const {startAgentScripts}=await import(resolve('e2e/src/agent.ts'))
 const {startOutside}=await import(resolve('e2e/src/outside.ts'))
+const browser=await chromium.launch()
 const harness=mkdtempSync(resolve('e2e','.frames-'))
 cpSync('e2e/src',harness,{recursive:true})
 const agentFile=resolve(harness,'fake-agent.ts')
@@ -23,7 +24,12 @@ for(const arrow of ['←','→']){
  const marker='${process.pid} '+arrow
  replace(marker,marker+' ${Date.now()}')
 }
-function steps(token,stream){
+function steps(token,stream,long=false){
+ if(long){
+  const start='Witness '+token+'. '
+  const reply=start+'sample '.repeat(7022).slice(0,49151-start.length)+'.'
+  return stream?reply.match(/.{2048}/g).map((say,i)=>({say,pace:i?40:0})):[{say:reply}]
+ }
  const answer='Witness '+token+' begins. The reply is now complete.'
  return stream?[{say:answer.slice(0,22)},{say:answer.slice(22,35),pace:80},{say:answer.slice(35),pace:80}]:[{say:answer}]
 }
@@ -33,7 +39,7 @@ const say="if ('say' in step) update("
 replace(say,"if ('pace' in step)await new Promise(done=>setTimeout(done,step.pace))\n      "+say)
 writeFileSync(agentFile,code)
 const {startOrx}=await import(resolve(harness,'orx.ts'))
-const agent=await startAgentScripts(),outside=await startOutside(),browser=await chromium.launch()
+const agent=await startAgentScripts(),outside=await startOutside()
 const route='/api/chat/sessions/'
 const clock=()=>Number(process.hrtime.bigint())
 const rounds=small?1:12
@@ -72,20 +78,27 @@ function watch(){
     const r=window.frameTest
     if(!r||typeof event.data!=='string'||!event.data.includes('chat.message'))return
     const now=performance.timeOrigin+performance.now()
-    const {data,event:name}=JSON.parse(event.data)
+    const {data,event:name,id:subscription}=JSON.parse(event.data)
     if(!name?.startsWith('chat.message')||data.sessionId!==r.id||data.message.role!=='assistant')return
     const chunk=data.message.parts.map(p=>p.text??'').join('')
     if(!r.ws&&!chunk.startsWith(r.label))return
     r.ws??=now
+    if(name==='chat.message.append'&&(r.message!==data.message.id||r.subscription!==subscription))r.mismatch=true
+    r.message=data.message.id
+    r.subscription=subscription
+    r.bytes+=new TextEncoder().encode(event.data).length
+    const prior=r.text.length
     r.text=(name==='chat.message.append'?r.text:'')+chunk
     r.frames++
-    if(!r.answer.startsWith(r.text))r.mismatch=true
+    if(r.text.length<prior||!r.answer.startsWith(r.text))r.mismatch=true
+    if(r.text===r.answer)r.wireFull??=now
+    if(data.message.completedAt!=null)r.closed=now
    })
   }
  }
 }
-function observe({answer,label,id}){
- const r=window.frameTest={answer,label,id,frames:0,text:''}
+function observe({answer,label,id,long}){
+ const r=window.frameTest={answer,label,id,frames:0,bytes:0,text:''}
  const time=()=>performance.timeOrigin+performance.now()
  const target=()=>[...document.querySelectorAll('.chat-thread p')].findLast(p=>p.textContent.startsWith(label))
  window.addEventListener('keydown',function start(e){
@@ -93,52 +106,91 @@ function observe({answer,label,id}){
   window.removeEventListener('keydown',start,true)
   r.enter=time()
   const observer=new MutationObserver(()=>{
-   if(target()){r.dom=time();observer.disconnect()}
+   const node=target()
+   if(node)r.dom??=time()
+   if(node?.textContent===answer){r.domFull=time();observer.disconnect()}
   })
   observer.observe(document.querySelector('.chat-thread'),{childList:true,subtree:true,characterData:true})
   const frame=()=>{
    const p=target()
+   if(r.done&&time()-r.done>=1000){r.finished=true;return}
    if(p&&p.checkVisibility()){
     const b=p.getBoundingClientRect(),a=p.closest('.chat-thread').getBoundingClientRect()
-    if(b.height>0&&b.width>0&&b.top>=Math.max(0,a.top)&&b.bottom<=Math.min(innerHeight,a.bottom)){
+    const top=Math.max(0,a.top),bottom=Math.min(innerHeight,a.bottom)
+    r.bounds=[top,bottom,b.top,b.bottom]
+    if(b.height>0&&b.width>0&&(long?b.bottom>top&&b.top<bottom:b.top>=top&&b.bottom<=bottom)){
      r.first??=time()
      if(p.textContent===answer){
-      if(r.full){r.done=time();return}
-      r.full=time()
+      if(r.full)r.done??=time()
+      else r.full=time()
+      if(!long&&r.done){r.finished=true;return}
+      if(long){
+       const node=p.lastChild
+       if(node?.nodeType!==Node.TEXT_NODE||!node.length)throw Error('unexpected final node')
+       const range=document.createRange()
+       range.setStart(node,node.length-1)
+       range.setEnd(node,node.length)
+       const glyph=range.getBoundingClientRect()
+       const tail=glyph.height>0&&glyph.top>=top&&glyph.bottom<=bottom&&glyph.left>=0&&glyph.right<=innerWidth
+       if(tail&&r.tail){r.tailStable=time();r.finished=true;return}
+       r.tail=tail
+      }
       requestAnimationFrame(frame)
       return
      }
     }
    }
-   r.full=null
+   r.tail=false
+   if(!r.done)r.full=null
    requestAnimationFrame(frame)
   }
   requestAnimationFrame(frame)
  },true)
 }
 const lines=(file,offset)=>readFileSync(file).subarray(offset).toString().split('\n')
-async function measure(page,path,j,kind,loaded,direct,pid,native){
+async function measure(page,path,j,kind,loaded,direct,pid,native,long){
  const token=String(step+1).padStart(4,'0'),label='Witness '+token
  const text=(direct?'Immediate':'Controlled')+' '+kind+' '+token
- const plan=steps(token,kind==='stream'),answer=plan.map(p=>p.say).join('')
+ const plan=steps(token,kind==='stream',long),answer=plan.map(p=>p.say).join('')
+ if(long){
+  assert(!direct)
+  assert.equal(Buffer.byteLength(answer),49152)
+  assert.equal(plan.length,kind==='stream'?24:1)
+ }
  if(!direct)agent.script(text,plan)
  const bg=loaded?await reader(token):null
  const box=page.getByRole('textbox',{name:/^(Describe |Ask a follow-up)/})
  await box.fill(text)
  const offset=statSync(orx.agentLog).size,serverOffset=statSync(orx.log).size
- await page.evaluate(observe,{label,answer,id:path.slice(route.length)})
+ await page.evaluate(observe,{label,answer,long,id:path.slice(route.length)})
  const dispatch=page.waitForRequest(r=>r.method()==='POST'&&new URL(r.url()).pathname===path+'/message')
  const t=clock(),epoch=Date.now()
  if(bg)writeFileSync(bg.out+'.go','')
  try{
   await Promise.all([dispatch,box.press('Enter')])
-  await page.waitForFunction(()=>window.frameTest.done,null,{timeout:20000})
+  await page.waitForFunction(()=>window.frameTest.finished&&window.frameTest.closed,null,{timeout:20000})
+ }catch(error){
+  const trace=await page.evaluate(()=>{
+   const {answer,text,...rest}=window.frameTest
+   const p=Array.from(document.querySelectorAll('.chat-thread p')).findLast(p=>p.textContent.startsWith(rest.label))
+   const thread=document.querySelector('.chat-thread')
+   return {...rest,wireLength:text.length,wireMatch:text===answer,domLength:p?.textContent.length,domMatch:p?.textContent===answer,
+    scroll:[thread?.scrollTop,thread?.clientHeight,thread?.scrollHeight],box:p?.getBoundingClientRect().toJSON()}
+  })
+  const last=(await orx.api(path+'/history')).messages.at(-1)
+  const stored=last.parts.map(p=>p.text??'').join('')
+  console.error('FRAME_TIMEOUT',JSON.stringify({trace,storedLength:stored.length,storedMatch:stored===answer,role:last.role}))
+  throw error
  }finally{if(bg)writeFileSync(bg.out+'.stop','')}
  const r=await page.evaluate(()=>window.frameTest)
- assert(!r.mismatch&&r.text===answer&&r.enter<=r.ws&&r.ws<=r.dom&&r.dom<=r.first&&r.first<=r.full&&r.full<=r.done,JSON.stringify(r))
+ assert(r.wireFull<=r.domFull&&r.domFull<=r.full&&r.answer===answer&&r.text===answer,'missing or inconsistent full reply')
+ delete r.answer
+ delete r.text
+ assert(!r.mismatch&&r.enter<=r.ws&&r.ws<=r.dom&&r.dom<=r.first&&r.first<=r.full&&r.full<=r.done,JSON.stringify(r))
  await idle(path)
  const last=(await orx.api(path+'/history')).messages.at(-1)
  assert.equal(last.role,'assistant')
+ assert.equal(last.id,r.message)
  assert.equal(last.parts.map(p=>p.text??'').join(''),answer)
  const events=lines(orx.agentLog,offset)
  const got=events.filter(l=>l.includes(' ← ')&&l.includes('session/prompt')&&l.includes(text)&&l.includes(native))
@@ -148,7 +200,7 @@ async function measure(page,path,j,kind,loaded,direct,pid,native){
  const output=events.filter(l=>l.startsWith(pid+' → ')&&l.includes('agent_message_chunk'))
  assert.equal(output.length,plan.length)
  const emitted=Number(output[0].split(' ')[2])
- const row={j,kind,loaded,direct,token,received:Number(received),emitted,...r}
+ const row={j,kind,loaded,direct,long,length:answer.length,token,received:Number(received),emitted,finalOutput:Number(output.at(-1).split(' ')[2]),...r}
  if(!local){
   const trace=lines(orx.log,serverOffset)
   for(const stage of ['applied','persisted','socket']){
@@ -156,13 +208,21 @@ async function measure(page,path,j,kind,loaded,direct,pid,native){
    assert(line,stage+' '+token)
    row[stage]=Number(line.split(' ').at(-1))
   }
+  if(long){
+   for(const stage of ['persisted','socket']){
+    const matches=trace.filter(s=>s.startsWith('FRAME '+stage+' '+last.id+' ')&&s.split(' ').at(-2)==='49152')
+    assert(matches.length,stage+' missing full output '+token)
+    row[stage+'Full']=Number(matches[0].split(' ').at(-1))
+   }
+   assert(row.finalOutput<=row.persistedFull&&row.persistedFull<=row.socketFull&&row.socketFull<=r.wireFull+2,JSON.stringify(row))
+  }
   assert(row.emitted<=row.applied&&row.applied<=row.persisted&&row.persisted<=row.socket&&row.socket<=row.ws+2,JSON.stringify(row))
  }
  if(bg){
   await idle(bg.path)
   const {begin,stop,results}=JSON.parse(readFileSync(bg.out))
   const start=epoch+(begin-t)/1e6,end=epoch+(stop-t)/1e6
-  assert(start<=r.first&&end>=r.first&&results.length>0)
+  assert(start<=r.first&&end>=r.done&&results.length>0)
   for(const [i,p] of results.entries()){
    const index=i%(archive.ids.length/archive.limit)
    assert.equal(p.rows,archive.limit)
@@ -176,10 +236,12 @@ async function measure(page,path,j,kind,loaded,direct,pid,native){
  row.outputToWire=r.ws-emitted
  row.wireToDom=r.dom-r.ws
  row.toFrame=r.first-r.dom
+ row.complete=r.done-r.enter
+ row.finishToWire=r.wireFull-row.finalOutput
  console.log(small?'CHECK_FRAME':'FRAME',JSON.stringify(row))
  const m={}
- for(const field of ['visible','script','outputToWire','wireToDom','toFrame']){
-  const name=[kind,loaded?'load':'idle',direct?'direct':'control',field].join('_')
+ for(const field of long?['visible','complete','outputToWire','finishToWire','bytes']:['visible','script','outputToWire','wireToDom','toFrame']){
+  const name=[kind,loaded?'load':'idle',long?'long':direct?'direct':'control',field].join('_')
   const samples=metrics[name]??=[]
   samples.push(row[field])
   m[name]=median(samples)
@@ -199,11 +261,11 @@ try{
  const ids=(await orx.api(history+'/messages')).messages.map(m=>m.id)
  assert.equal(ids.length,count)
  archive={chatId:history.slice(route.length),ids,limit:10}
- report({phase:'frames',step:0,of:rounds*8,unit:'sends'})
+ report({phase:'frames',step:0,of:rounds*12,unit:'sends'})
  const cases=[['single',false],['stream',true],['single',true],['stream',false]]
- for(let j=0;j<rounds;j++){
+ for(const long of [false,true])for(let j=0;j<rounds;j++){
   const path=await create()
-  const seed='Prepare session '+j+'.'
+  const seed='Prepare session '+long+' '+j+'.'
   agent.script(seed,[{say:'Start ready.'}])
   await orx.api(path+'/message',{text:seed})
   await idle(path)
@@ -215,7 +277,7 @@ try{
   await page.addInitScript(watch)
   await page.goto(orx.url+'/projects/'+project.id+'/tasks/'+path.slice(route.length))
   await page.getByText('Start ready.',{exact:true}).waitFor()
-  const warm='Warm up '+j+'.'
+  const warm='Warm up '+long+' '+j+'.'
   agent.script(warm,[{say:'Warm reply.'}])
   const offset=statSync(orx.agentLog).size
   await orx.api(path+'/message',{text:warm})
@@ -224,7 +286,7 @@ try{
   const pid=lines(orx.agentLog,offset).find(l=>l.includes('session/prompt')&&l.includes(warm)&&l.includes(native)).split(' ')[0]
   for(let i=0;i<4;i++){
    const [kind,loaded]=cases[(j+i)%4]
-   for(const direct of j%2?[true,false]:[false,true])await measure(page,path,j,kind,loaded,direct,pid,native)
+   for(const direct of long?[false]:j%2?[true,false]:[false,true])await measure(page,path,j,kind,loaded,direct,pid,native,long)
   }
   assert.deepEqual(errors,[])
   await page.close()
