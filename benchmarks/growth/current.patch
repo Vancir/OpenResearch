@@ -1,0 +1,137 @@
+diff --git a/crates/store/src/idle.rs b/crates/store/src/idle.rs
+index 1ad334a2..7c069876 100644
+--- a/crates/store/src/idle.rs
++++ b/crates/store/src/idle.rs
+@@ -1,0 +2 @@ use std::path::{Path, PathBuf};
++use std::sync::atomic::{AtomicU64, Ordering};
+@@ -10,0 +12 @@ const MAX_IDLE: usize = 8;
++static GENERATION: AtomicU64 = AtomicU64::new(0);
+@@ -13,2 +15,2 @@ static IDLE: Mutex<Vec<Idle>> = Mutex::new(Vec::new());
+-#[derive(Clone, Copy, PartialEq)]
+-pub(super) struct FileId(u64, u64);
++#[derive(Clone, Copy, PartialEq, Eq)]
++pub(super) struct FileId(u64, u64, u64);
+@@ -17,0 +20 @@ impl FileId {
++        let generation = GENERATION.load(Ordering::Relaxed);
+@@ -22 +25 @@ impl FileId {
+-            Some(Self(metadata.dev(), metadata.ino()))
++            Some(Self(metadata.dev(), metadata.ino(), generation))
+@@ -26 +29 @@ impl FileId {
+-            metadata.is_file().then_some(Self(0, 0))
++            metadata.is_file().then_some(Self(0, 0, generation))
+@@ -77,0 +81 @@ pub fn close_idle() {
++    GENERATION.fetch_add(1, Ordering::Relaxed);
+diff --git a/crates/store/src/lib.rs b/crates/store/src/lib.rs
+index 4b1038ab..ed8cf988 100644
+--- a/crates/store/src/lib.rs
++++ b/crates/store/src/lib.rs
+@@ -17 +17 @@ pub use open::{
+-    connect, establish, is_db_locked, is_transient, migrate, read_only_uri, ReadVersion, Store,
++    connect, establish, is_db_locked, is_transient, migrate, read_only_uri, BranchScope, Store,
+diff --git a/crates/store/src/open.rs b/crates/store/src/open.rs
+index 85ec3124..11e5f143 100644
+--- a/crates/store/src/open.rs
++++ b/crates/store/src/open.rs
+@@ -29,3 +29,7 @@ static MIGRATED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+-pub struct ReadVersion {
+-    connection: u64,
+-    changes: (i64, i64),
++pub struct BranchScope(BranchSource);
++
++#[derive(PartialEq, Eq)]
++enum BranchSource {
++    #[cfg(unix)]
++    Owned(FileId),
++    Snapshot(u64, (i64, i64)),
+@@ -245,5 +249,9 @@ impl Store {
+-    pub fn read_version(&self) -> Result<ReadVersion> {
+-        Ok(ReadVersion {
+-            connection: self.connection,
+-            changes: store_sql::change_counts(&mut self.conn())?,
+-        })
++    pub fn branch_scope(&self) -> Result<BranchScope> {
++        #[cfg(unix)]
++        if let Some(file) = self.reusable {
++            return Ok(BranchScope(BranchSource::Owned(file)));
++        }
++        Ok(BranchScope(BranchSource::Snapshot(
++            self.connection,
++            store_sql::change_counts(&mut self.conn())?,
++        )))
+diff --git a/crates/turns/src/db/transcript.rs b/crates/turns/src/db/transcript.rs
+index cbd61fdb..9138b4f5 100644
+--- a/crates/turns/src/db/transcript.rs
++++ b/crates/turns/src/db/transcript.rs
+@@ -5 +5 @@ use diesel::prelude::*;
+-use store::{ReadVersion, Store};
++use store::{BranchScope, Store};
+@@ -11,0 +12 @@ const MAX_CONTINUATIONS: usize = 8;
++const MAX_APPENDED: i64 = 8;
+@@ -14 +15 @@ struct Continuation {
+-    version: ReadVersion,
++    scope: BranchScope,
+@@ -23,0 +25,18 @@ impl Continuation {
++    fn reaches_previous_leaf(&mut self, store: &Store, leaf: &str) -> Result<bool> {
++        if leaf == self.leaf {
++            return Ok(true);
++        }
++        let rows =
++            store_sql::chat_ancestor_page(&mut store.conn(), &self.session, leaf, MAX_APPENDED)?;
++        for row in rows {
++            if row.id == self.cursor || self.seen.len() >= MAX_VISITED || !self.seen.insert(row.id)
++            {
++                break;
++            }
++            if row.parent_id.as_deref() == Some(&self.leaf) {
++                return Ok(true);
++            }
++        }
++        Ok(false)
++    }
++
+@@ -43,2 +62,2 @@ pub fn transcript_page(
+-    let version = store.read_version()?;
+-    let resume = before.and_then(|cursor| {
++    let scope = store.branch_scope()?;
++    let cached = before.and_then(|cursor| {
+@@ -47,4 +66 @@ pub fn transcript_page(
+-            entry.version == version
+-                && entry.session == session
+-                && Some(entry.leaf.as_str()) == leaf
+-                && entry.cursor == cursor
++            entry.scope == scope && entry.session == session && entry.cursor == cursor
+@@ -53,0 +70,4 @@ pub fn transcript_page(
++    let resume = match (cached, leaf) {
++        (Some(mut entry), Some(leaf)) => entry.reaches_previous_leaf(store, leaf)?.then_some(entry),
++        _ => None,
++    };
+@@ -122 +142 @@ pub fn transcript_page(
+-                version,
++                scope,
+diff --git a/e2e/tests/chat-history.spec.ts b/e2e/tests/chat-history.spec.ts
+index b715fa95..e8342698 100644
+--- a/e2e/tests/chat-history.spec.ts
++++ b/e2e/tests/chat-history.spec.ts
+@@ -136 +136,15 @@ test('MCP read pages backward only along the active branch', async ({ orx, proje
+-  const changed = await read('Continue after switching branches.', [cursor, undefined, original[2]!.id])
++  await orx.api(`${chat}/branch`, { leafId: edited[5]!.id })
++  const restored = await read('Use the saved cursor after switching back.', [cursor, undefined])
++  expect(restored(0)).toEqual(page(1))
++  expect(restored(1)).toEqual(page(0))
++  const appended = await turn('Another question.', 'Another answer.')
++  const latest = appended[6]!.id.slice(0, 12)
++  const continued = await read('Continue reading after a new turn.', [cursor, undefined])
++  expect(continued(0)).toEqual(page(1))
++  expect(continued(1)).toMatch(/Another question\.[\s\S]*Another answer\./)
++  for (let i = 0; i < 9; i++) await orx.api(`${chat}/shell`, { command: `echo extra-${i}` })
++  const older = await read('Read past a longer sequence of new messages.', [latest, cursor])
++  expect(older(0)).toEqual(page(0))
++  expect(older(1)).toEqual(page(1))
++  await orx.api(`${chat}/branch`, { leafId: original[3]!.id })
++  const changed = await read('Continue after switching branches.', [cursor, undefined, original[2]!.id, undefined])
+@@ -140,0 +155,5 @@ test('MCP read pages backward only along the active branch', async ({ orx, proje
++  expect(changed(3)).toEqual(changed(1))
++  await orx.api(chat, undefined, 'DELETE')
++  const deleted = await read('Try the saved cursor after deletion.', [original[2]!.id, undefined])
++  expect(deleted(0)).toContain('is missing or ambiguous')
++  expect(deleted(1)).toContain(`No chat \`${chatId}\` exists.`)
