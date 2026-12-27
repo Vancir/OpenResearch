@@ -1,0 +1,262 @@
+diff --git a/crates/chats/src/forks.rs b/crates/chats/src/forks.rs
+index 026dff67..9f423b3f 100644
+--- a/crates/chats/src/forks.rs
++++ b/crates/chats/src/forks.rs
+@@ -207,12 +207 @@ impl Chats {
+-            path.iter()
+-                .filter(|message| {
+-                    message.role == "assistant"
+-                        && message.native_harness.as_ref() == Some(&session.harness)
+-                })
+-                .find_map(|message| {
+-                    Some((
+-                        message.result_native_session_id.clone()?,
+-                        message.result_native_message_id.clone()?,
+-                    ))
+-                })
+-                .unzip()
++            native_fork_point(path.iter(), &session.harness).unzip()
+@@ -313,0 +303,16 @@ pub fn forks_at_message(harness: &agents::Harness) -> bool {
++pub fn native_fork_point<'a>(
++    newest_first: impl Iterator<Item = &'a turns::db::BranchMessage>,
++    harness: &agents::Harness,
++) -> Option<(String, String)> {
++    newest_first
++        .filter(|message| {
++            message.role == "assistant" && message.native_harness.as_ref() == Some(harness)
++        })
++        .find_map(|message| {
++            Some((
++                message.result_native_session_id.clone()?,
++                message.result_native_message_id.clone()?,
++            ))
++        })
++}
++
+@@ -358,0 +364,9 @@ pub fn active_path<'a>(
++    active_path_by(messages, leaf, |m| &m.id, |m| m.parent_id.as_deref())
++}
++
++pub fn active_path_by<'a, T>(
++    messages: &'a [T],
++    leaf: Option<&str>,
++    key: fn(&T) -> &str,
++    parent_id: fn(&T) -> Option<&str>,
++) -> Vec<&'a T> {
+@@ -360 +374 @@ pub fn active_path<'a>(
+-    let Some(mut current) = leaf.and_then(|id| earlier.find(|m| m.id == id)) else {
++    let Some(mut current) = leaf.and_then(|id| earlier.find(|m| key(m) == id)) else {
+@@ -365,2 +379,2 @@ pub fn active_path<'a>(
+-    while let Some(parent) = current.parent_id.as_deref() {
+-        let found = earlier.find(|m| m.id == parent).or_else(|| {
++    while let Some(parent) = parent_id(current) {
++        let found = earlier.find(|m| key(m) == parent).or_else(|| {
+@@ -369 +383 @@ pub fn active_path<'a>(
+-                    messages.iter().map(|m| (m.id.as_str(), m)).collect();
++                    messages.iter().map(|m| (key(m), m)).collect();
+@@ -371 +385 @@ pub fn active_path<'a>(
+-                    rows.remove(row.id.as_str());
++                    rows.remove(key(row));
+diff --git a/crates/chats/src/handoff.rs b/crates/chats/src/handoff.rs
+index 8668fa4d..3a966c28 100644
+--- a/crates/chats/src/handoff.rs
++++ b/crates/chats/src/handoff.rs
+@@ -7 +6,0 @@ use crate::delegation;
+-use crate::forks::active_path;
+@@ -68,0 +68,4 @@ fn write_inputs(text: &mut String, parts: &[WirePart]) {
++fn minimum_request_bytes(id: &str) -> usize {
++    id.len().min(delegation::REF_LEN) + " :\n\n\n".len()
++}
++
+@@ -74,4 +77,6 @@ pub fn branch_snapshot(store: &Store, parent: &str, leaf: &str) -> Result<String
+-    let path = turns::db::branch_metadata_until(store, parent, leaf, |id| {
+-        let len = id.len().min(delegation::REF_LEN);
+-        minimum += len + " :\n\n\n".len();
+-        index_bytes += len + 1;
++    let path = turns::db::branch_metadata_until(store, parent, leaf, |row| {
++        if row.role != "user" {
++            return false;
++        }
++        minimum += minimum_request_bytes(&row.id);
++        index_bytes += row.id.len().min(delegation::REF_LEN) + 1;
+@@ -342,0 +348,51 @@ pub fn position_for(store: &Store, session: &StoredChatSession) -> Result<Positi
++struct ContextHistory {
++    path: Vec<StoredChatMessage>,
++    index: Option<Vec<store_sql::ChatAncestor>>,
++    pending: Option<delegation::PendingPrompt>,
++}
++
++fn context_history(
++    store: &Store,
++    session: &StoredChatSession,
++    prompt: Option<&str>,
++    since: Option<&str>,
++    has_prior: bool,
++    bytes: usize,
++) -> Result<ContextHistory> {
++    let read = store.begin_read()?;
++    let pending = delegation::pending_prompt(store, &session.id)?;
++    let mut index = None;
++    let path = if let Some(leaf) = session.active_leaf_id.as_deref() {
++        let mut rows = turns::db::branch_metadata_until(store, &session.id, leaf, |row| {
++            pending.is_none() && Some(row.id.as_str()) == since
++        })?;
++        if rows.is_empty() {
++            turns::Turns::messages(store, &session.id)?
++        } else {
++            if pending.is_none() && !has_prior {
++                let confirmed = usize::from(Some(rows[0].id.as_str()) == since);
++                let tail = &rows[confirmed..];
++                let minimum = tail
++                    .iter()
++                    .filter(|m| m.role == "user" && Some(m.id.as_str()) != prompt)
++                    .map(|m| minimum_request_bytes(&m.id))
++                    .sum::<usize>();
++                if minimum > bytes {
++                    let mut refs = rows.split_off(confirmed);
++                    refs.retain(|m| m.role != "user" || Some(m.id.as_str()) != prompt);
++                    index = Some(refs);
++                }
++            }
++            turns::db::load_branch_messages(store, &session.id, &rows)?
++        }
++    } else {
++        Vec::new()
++    };
++    read.commit()?;
++    Ok(ContextHistory {
++        path,
++        index,
++        pending,
++    })
++}
++
+@@ -351,7 +406,0 @@ pub fn context(
+-    let messages = turns::Turns::messages(store, &session.id)?;
+-    let path = session
+-        .active_leaf_id
+-        .as_deref()
+-        .map(|leaf| active_path(&messages, Some(leaf)))
+-        .unwrap_or_default();
+-    let seen = since.and_then(|id| path.iter().position(|message| message.id == id));
+@@ -362,0 +412,13 @@ pub fn context(
++    let ContextHistory {
++        path,
++        index,
++        pending,
++    } = context_history(
++        store,
++        session,
++        prompt,
++        since,
++        prior.is_some(),
++        budget(context_window),
++    )?;
++    let seen = since.and_then(|id| path.iter().position(|message| message.id == id));
+@@ -365 +427 @@ pub fn context(
+-            .rposition(|message| turns::transcript::is_reseeded_compaction(message))
++            .rposition(turns::transcript::is_reseeded_compaction)
+@@ -372 +433,0 @@ pub fn context(
+-        .copied()
+@@ -375 +436 @@ pub fn context(
+-    if selected.is_empty() && prior.is_none() {
++    if selected.is_empty() && prior.is_none() && index.is_none() {
+@@ -427 +488 @@ pub fn context(
+-    if let Some(prompt) = delegation::pending_prompt(store, &session.id)? {
++    if let Some(prompt) = pending {
+@@ -464 +525 @@ pub fn context(
+-            let message = path[index];
++            let message = &path[index];
+@@ -479,4 +540,11 @@ pub fn context(
+-    let transcript = snapshot(
+-        selected,
+-        budget(context_window).saturating_sub(header.len() + footer.len()),
+-    );
++    let bytes = budget(context_window).saturating_sub(header.len() + footer.len());
++    let transcript = match index {
++        Some(refs) => request_index(
++            refs.iter()
++                .filter(|m| m.role == "user")
++                .map(|m| m.id.as_str()),
++            refs.last().map_or("", |m| m.id.as_str()),
++            bytes,
++        ),
++        None => snapshot(selected, bytes),
++    };
+diff --git a/crates/chats/src/switch.rs b/crates/chats/src/switch.rs
+index e55e6acb..887a5a18 100644
+--- a/crates/chats/src/switch.rs
++++ b/crates/chats/src/switch.rs
+@@ -9 +9 @@ use crate::db::StoredQueuedChatMessage;
+-use crate::forks::{active_path, fork_point, forks_at_message};
++use crate::forks::{active_path_by, forks_at_message, native_fork_point};
+@@ -136,11 +136,10 @@ impl Chats {
+-        let messages = turns::Turns::messages(&store, session_id)?;
+-        let (resume, fork_at) = if forks_at_message(&agent.harness) {
+-            fork_point(&messages, &agent.harness, session.active_leaf_id.as_deref()).unzip()
+-        } else {
+-            let path = session
+-                .active_leaf_id
+-                .as_deref()
+-                .map(|leaf| active_path(&messages, Some(leaf)))
+-                .unwrap_or_default();
+-            let resume = if session.harness == agent.harness {
+-                session.native_session_id.clone()
++        let forks = forks_at_message(&agent.harness);
++        let (resume, fork_at) = if !forks && session.harness == agent.harness {
++            (session.native_session_id.clone(), None)
++        } else if let Some(leaf) = session.active_leaf_id.as_deref() {
++            let rows = turns::db::branch_rows(&store, session_id)?;
++            let mut path = active_path_by(&rows, Some(leaf), |m| &m.id, |m| m.parent_id.as_deref())
++                .into_iter()
++                .rev();
++            if forks {
++                native_fork_point(path, &agent.harness).unzip()
+@@ -148,2 +147 @@ impl Chats {
+-                path.iter()
+-                    .rev()
++                let resume = path
+@@ -155,4 +153,6 @@ impl Chats {
+-                            .or(message.base_native_session_id.clone())
+-                    })
+-            };
+-            (resume, None)
++                            .or_else(|| message.base_native_session_id.clone())
++                    });
++                (resume, None)
++            }
++        } else {
++            (None, None)
+diff --git a/crates/turns/src/db/links.rs b/crates/turns/src/db/links.rs
+index ddd2c4ad..76212cb8 100644
+--- a/crates/turns/src/db/links.rs
++++ b/crates/turns/src/db/links.rs
+@@ -260 +260 @@ pub fn branch_metadata_until(
+-    mut stop: impl FnMut(&str) -> bool,
++    mut stop: impl FnMut(&store_sql::ChatAncestor) -> bool,
+@@ -270 +270 @@ pub fn branch_metadata_until(
+-            let done = row.role == "user" && stop(&row.id);
++            let done = stop(&row);
+diff --git a/crates/turns/src/db/turns.rs b/crates/turns/src/db/turns.rs
+index 03461c92..ed28a6bf 100644
+--- a/crates/turns/src/db/turns.rs
++++ b/crates/turns/src/db/turns.rs
+@@ -520 +520 @@ pub struct BranchMessage {
+-    parent_id: Option<String>,
++    pub parent_id: Option<String>,
+@@ -572 +572 @@ pub fn visit_branch_until(
+-pub fn branch_to_root(store: &Store, session: &str, selected: &str) -> Result<Vec<BranchMessage>> {
++pub fn branch_rows(store: &Store, session: &str) -> Result<Vec<BranchMessage>> {
+@@ -574,3 +574 @@ pub fn branch_to_root(store: &Store, session: &str, selected: &str) -> Result<Ve
+-    use std::collections::HashMap;
+-
+-    let rows = m::table
++    Ok(m::table
+@@ -580 +578,6 @@ pub fn branch_to_root(store: &Store, session: &str, selected: &str) -> Result<Ve
+-        .load(&mut *store.conn())?;
++        .load(&mut *store.conn())?)
++}
++
++pub fn branch_to_root(store: &Store, session: &str, selected: &str) -> Result<Vec<BranchMessage>> {
++    use std::collections::HashMap;
++    let rows = branch_rows(store, session)?;
