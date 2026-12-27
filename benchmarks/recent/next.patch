@@ -1,0 +1,44 @@
+diff --git a/crates/turns/src/db/history.rs b/crates/turns/src/db/history.rs
+index f2a191f7..04c45779 100644
+--- a/crates/turns/src/db/history.rs
++++ b/crates/turns/src/db/history.rs
+@@ -187,17 +187,29 @@ pub fn unconfirmed_chat_replies(
+     session_id: &str,
+     assistant_message_id: Option<&str>,
+ ) -> Result<std::collections::HashSet<String>> {
+-    use super::schema::chat_turns;
+-    let mut query = chat_turns::table
+-        .filter(chat_turns::session_id.eq(session_id))
+-        .into_boxed();
+-    if let Some(id) = assistant_message_id {
+-        query = query.filter(chat_turns::assistant_message_id.eq(id));
+-    }
++    use super::schema::chat_turns as t;
++    let session = t::table.filter(t::session_id.eq(session_id));
++    let pending = t::state
++        .ne("completed")
++        .and(t::delivery_state.ne("accepted"));
++    let query = if let Some(id) = assistant_message_id {
++        let prior = diesel::alias!(super::schema::chat_turns as prior);
++        let recent = prior
++            .filter(prior.field(t::session_id).eq(session_id))
++            .filter(prior.field(t::state).eq("completed"))
++            .order(prior.field(t::updated_at).desc())
++            .limit(2)
++            .select(store_sql::alias_rowid(prior));
++        let completed = store_sql::rowid(t::table).eq_any(recent);
++        session
++            .filter(t::assistant_message_id.eq(id))
++            .filter(diesel::dsl::case_when(completed, false.into_sql::<Bool>()).otherwise(pending))
++            .into_boxed()
++    } else {
++        session.filter(pending).into_boxed()
++    };
+     Ok(query
+-        .filter(chat_turns::state.ne("completed"))
+-        .filter(chat_turns::delivery_state.ne("accepted"))
+-        .select(chat_turns::assistant_message_id)
++        .select(t::assistant_message_id)
+         .load::<String>(&mut *store.conn())?
+         .into_iter()
+         .collect())
