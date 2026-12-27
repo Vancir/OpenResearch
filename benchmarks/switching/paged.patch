@@ -1,0 +1,556 @@
+diff --git a/crates/chats/src/events.rs b/crates/chats/src/events.rs
+index 8b1e5f23..6a2b12a2 100644
+--- a/crates/chats/src/events.rs
++++ b/crates/chats/src/events.rs
+@@ -357 +357 @@ impl SessionHost for ChatEvents {
+-        Ok(crate::handoff::position_for(&store, &session)?.switched)
++        crate::handoff::switched(&store, &session)
+diff --git a/crates/chats/src/forks.rs b/crates/chats/src/forks.rs
+index 9f423b3f..2bbcf7a9 100644
+--- a/crates/chats/src/forks.rs
++++ b/crates/chats/src/forks.rs
+@@ -207 +207,3 @@ impl Chats {
+-            native_fork_point(path.iter(), &session.harness).unzip()
++            path.iter()
++                .find_map(|message| native_fork_point(message, &session.harness))
++                .unzip()
+@@ -303,2 +305,2 @@ pub fn forks_at_message(harness: &agents::Harness) -> bool {
+-pub fn native_fork_point<'a>(
+-    newest_first: impl Iterator<Item = &'a turns::db::BranchMessage>,
++pub fn native_fork_point(
++    message: &turns::db::BranchMessage,
+@@ -307,10 +309,7 @@ pub fn native_fork_point<'a>(
+-    newest_first
+-        .filter(|message| {
+-            message.role == "assistant" && message.native_harness.as_ref() == Some(harness)
+-        })
+-        .find_map(|message| {
+-            Some((
+-                message.result_native_session_id.clone()?,
+-                message.result_native_message_id.clone()?,
+-            ))
+-        })
++    if message.role != "assistant" || message.native_harness.as_ref() != Some(harness) {
++        return None;
++    }
++    Some((
++        message.result_native_session_id.clone()?,
++        message.result_native_message_id.clone()?,
++    ))
+@@ -364,9 +362,0 @@ pub fn active_path<'a>(
+-    active_path_by(messages, leaf, |m| &m.id, |m| m.parent_id.as_deref())
+-}
+-
+-pub fn active_path_by<'a, T>(
+-    messages: &'a [T],
+-    leaf: Option<&str>,
+-    key: fn(&T) -> &str,
+-    parent_id: fn(&T) -> Option<&str>,
+-) -> Vec<&'a T> {
+@@ -374 +364 @@ pub fn active_path_by<'a, T>(
+-    let Some(mut current) = leaf.and_then(|id| earlier.find(|m| key(m) == id)) else {
++    let Some(mut current) = leaf.and_then(|id| earlier.find(|m| m.id == id)) else {
+@@ -379,2 +369,2 @@ pub fn active_path_by<'a, T>(
+-    while let Some(parent) = parent_id(current) {
+-        let found = earlier.find(|m| key(m) == parent).or_else(|| {
++    while let Some(parent) = current.parent_id.as_deref() {
++        let found = earlier.find(|m| m.id == parent).or_else(|| {
+@@ -383 +373 @@ pub fn active_path_by<'a, T>(
+-                    messages.iter().map(|m| (key(m), m)).collect();
++                    messages.iter().map(|m| (m.id.as_str(), m)).collect();
+@@ -385 +375 @@ pub fn active_path_by<'a, T>(
+-                    rows.remove(key(row));
++                    rows.remove(row.id.as_str());
+diff --git a/crates/chats/src/handoff.rs b/crates/chats/src/handoff.rs
+index 3a966c28..264490c6 100644
+--- a/crates/chats/src/handoff.rs
++++ b/crates/chats/src/handoff.rs
+@@ -281,4 +281,13 @@ pub fn snapshot<'a>(
+-pub struct Position {
+-    pub since: Option<String>,
+-    pub context_window: Option<u64>,
+-    pub switched: bool,
++struct Position {
++    since: Option<String>,
++    context_window: Option<u64>,
++    switched: bool,
++}
++
++enum Scan {
++    Switch,
++    Position,
++}
++
++pub fn switched(store: &Store, session: &StoredChatSession) -> Result<bool> {
++    Ok(position_for(store, session, Scan::Switch)?.switched)
+@@ -287 +296 @@ pub struct Position {
+-pub fn position_for(store: &Store, session: &StoredChatSession) -> Result<Position> {
++fn position_for(store: &Store, session: &StoredChatSession, scan: Scan) -> Result<Position> {
+@@ -292 +301 @@ pub fn position_for(store: &Store, session: &StoredChatSession) -> Result<Positi
+-    let unconfirmed = turns::db::unconfirmed_chat_replies(store, &session.id)?;
++    let mut unconfirmed = None;
+@@ -294 +302,0 @@ pub fn position_for(store: &Store, session: &StoredChatSession) -> Result<Positi
+-    let mut candidates = Vec::new();
+@@ -299 +307 @@ pub fn position_for(store: &Store, session: &StoredChatSession) -> Result<Positi
+-        SWITCH_TOOL,
++        Some(SWITCH_TOOL),
+@@ -311 +318,0 @@ pub fn position_for(store: &Store, session: &StoredChatSession) -> Result<Positi
+-                && !unconfirmed.contains(&message.id)
+@@ -313,2 +320,10 @@ pub fn position_for(store: &Store, session: &StoredChatSession) -> Result<Positi
+-                position.since = Some(message.id.clone());
+-                return true;
++                let replies = match &unconfirmed {
++                    Some(replies) => replies,
++                    None => {
++                        unconfirmed.insert(turns::db::unconfirmed_chat_replies(store, &session.id)?)
++                    }
++                };
++                if !replies.contains(&message.id) {
++                    position.since = Some(message.id.clone());
++                    return Ok(true);
++                }
+@@ -317,2 +332,2 @@ pub fn position_for(store: &Store, session: &StoredChatSession) -> Result<Positi
+-            if possible {
+-                candidates.push(message.id.clone());
++            if matches!(scan, Scan::Switch) && foreign {
++                return Ok(true);
+@@ -320,11 +335,12 @@ pub fn position_for(store: &Store, session: &StoredChatSession) -> Result<Positi
+-            false
+-        },
+-    )?;
+-    for id in candidates {
+-        let message = turns::Turns::message(store, &id)?
+-            .ok_or_else(|| system::error::anyhow!("chat branch message unavailable"))?;
+-        if let Some(part) = stored_to_wire(&message)
+-            .parts
+-            .into_iter()
+-            .find(|part| part.tool.as_deref() == Some(SWITCH_TOOL))
+-        {
++            if !possible || position.context_window.is_some() {
++                return Ok(false);
++            }
++            let message = turns::Turns::message(store, &message.id)?
++                .ok_or_else(|| system::error::anyhow!("chat branch message unavailable"))?;
++            let Some(part) = stored_to_wire(&message)
++                .parts
++                .into_iter()
++                .find(|part| part.tool.as_deref() == Some(SWITCH_TOOL))
++            else {
++                return Ok(false);
++            };
+@@ -331,0 +348,3 @@ pub fn position_for(store: &Store, session: &StoredChatSession) -> Result<Positi
++            if matches!(scan, Scan::Switch) {
++                return Ok(true);
++            }
+@@ -339,5 +358,3 @@ pub fn position_for(store: &Store, session: &StoredChatSession) -> Result<Positi
+-            if position.context_window.is_some() {
+-                break;
+-            }
+-        }
+-    }
++            Ok(false)
++        },
++    )?;
+@@ -570 +587 @@ pub fn turn_text(
+-    let position = position_for(store, session)?;
++    let position = position_for(store, session, Scan::Position)?;
+diff --git a/crates/chats/src/lib.rs b/crates/chats/src/lib.rs
+index 5e3d5118..19c25fbd 100644
+--- a/crates/chats/src/lib.rs
++++ b/crates/chats/src/lib.rs
+@@ -298,5 +298,6 @@ fn session_view(
+-    let native = store.and_then(|store| native_harness(store, s).ok().flatten());
+-    let pending_handoff = native.is_some()
+-        && store
+-            .and_then(|store| handoff::position_for(store, s).ok())
+-            .is_some_and(|position| position.switched);
++    let native = store.and_then(|store| {
++        native_harness(store, s)
++            .inspect_err(|error| eprintln!("orx up: native agent of {}: {error:#}", s.id))
++            .ok()
++            .flatten()
++    });
+@@ -304,5 +305,11 @@ fn session_view(
+-    let native_configuration = native
+-        .filter(|_| !pending_handoff)
+-        .map(|(_, configuration)| configuration);
+-    let native_options = native
+-        .filter(|_| !pending_handoff)
++    let ready = native.filter(|_| {
++        store.is_some_and(|store| {
++            matches!(
++                handoff::switched(store, s)
++                    .inspect_err(|error| eprintln!("orx up: handoff of {}: {error:#}", s.id)),
++                Ok(false)
++            )
++        })
++    });
++    let native_configuration = ready.map(|(_, configuration)| configuration);
++    let native_options = ready
+diff --git a/crates/chats/src/switch.rs b/crates/chats/src/switch.rs
+index 887a5a18..99b7a581 100644
+--- a/crates/chats/src/switch.rs
++++ b/crates/chats/src/switch.rs
+@@ -9 +9 @@ use crate::db::StoredQueuedChatMessage;
+-use crate::forks::{active_path_by, forks_at_message, native_fork_point};
++use crate::forks::{forks_at_message, native_fork_point};
+@@ -140,17 +140,20 @@ impl Chats {
+-            let rows = turns::db::branch_rows(&store, session_id)?;
+-            let mut path = active_path_by(&rows, Some(leaf), |m| &m.id, |m| m.parent_id.as_deref())
+-                .into_iter()
+-                .rev();
+-            if forks {
+-                native_fork_point(path, &agent.harness).unzip()
+-            } else {
+-                let resume = path
+-                    .find(|message| message.native_harness.as_ref() == Some(&agent.harness))
+-                    .and_then(|message| {
+-                        message
+-                            .result_native_session_id
+-                            .clone()
+-                            .or_else(|| message.base_native_session_id.clone())
+-                    });
+-                (resume, None)
+-            }
++            let snapshot = store.begin_read()?;
++            let mut point = (None, None);
++            turns::db::visit_branch_until(&store, session_id, leaf, None, |message, _| {
++                if forks {
++                    let Some((resume, at)) = native_fork_point(message, &agent.harness) else {
++                        return Ok(false);
++                    };
++                    point = (Some(resume), Some(at));
++                } else if message.native_harness.as_ref() == Some(&agent.harness) {
++                    point.0 = message
++                        .result_native_session_id
++                        .clone()
++                        .or_else(|| message.base_native_session_id.clone());
++                } else {
++                    return Ok(false);
++                }
++                Ok(true)
++            })?;
++            snapshot.commit()?;
++            point
+diff --git a/crates/orx/src/commands/up.rs b/crates/orx/src/commands/up.rs
+index f2eac666..a1d8df8b 100644
+--- a/crates/orx/src/commands/up.rs
++++ b/crates/orx/src/commands/up.rs
+@@ -11 +11 @@ use axum::extract::{DefaultBodyLimit, Path, Query, State};
+-use axum::http::{header, HeaderMap, Method, StatusCode, Uri};
++use axum::http::{header, HeaderMap, Method, StatusCode};
+diff --git a/crates/orx/src/commands/up/server/routes.rs b/crates/orx/src/commands/up/server/routes.rs
+index be3a9945..1c5455cd 100644
+--- a/crates/orx/src/commands/up/server/routes.rs
++++ b/crates/orx/src/commands/up/server/routes.rs
+@@ -395 +395 @@ pub(in crate::commands::up) fn asset_response(
+-        file.data.into_owned(),
++        axum::body::Body::from(file.data),
+@@ -400,2 +400,18 @@ pub(in crate::commands::up) fn asset_response(
+-pub(crate) async fn spa(uri: Uri) -> Response {
+-    let path = uri.path().trim_start_matches('/');
++fn accepts_gzip(headers: &HeaderMap) -> bool {
++    headers
++        .get_all(header::ACCEPT_ENCODING)
++        .iter()
++        .filter_map(|value| value.to_str().ok())
++        .flat_map(|value| value.split(','))
++        .any(|coding| {
++            let (name, weight) = coding.split_once(';').unwrap_or((coding, "q=1"));
++            name.trim().eq_ignore_ascii_case("gzip")
++                && weight.trim().split_once('=').is_some_and(|(key, value)| {
++                    key.eq_ignore_ascii_case("q")
++                        && value.parse::<f32>().is_ok_and(|q| q > 0.0 && q <= 1.0)
++                })
++        })
++}
++
++pub(crate) async fn spa(request: axum::extract::Request) -> Response {
++    let path = request.uri().path().trim_start_matches('/');
+@@ -406,2 +422,23 @@ pub(crate) async fn spa(uri: Uri) -> Response {
+-    if let Some(file) = UiDist::get(candidate) {
+-        return asset_response(candidate, file);
++    let varies = candidate.starts_with("assets/")
++        && (candidate.ends_with(".js") || candidate.ends_with(".css"));
++    let gzip = if varies && accepts_gzip(request.headers()) {
++        UiDist::get(&format!("{candidate}.gz"))
++    } else {
++        None
++    };
++    let encoded = gzip.is_some();
++    if let Some(file) = gzip.or_else(|| UiDist::get(candidate)) {
++        let mut response = asset_response(candidate, file);
++        if varies {
++            response.headers_mut().insert(
++                header::VARY,
++                header::HeaderValue::from_static("Accept-Encoding"),
++            );
++        }
++        if encoded {
++            response.headers_mut().insert(
++                header::CONTENT_ENCODING,
++                header::HeaderValue::from_static("gzip"),
++            );
++        }
++        return response;
+diff --git a/crates/orx/src/commands/up_remote.rs b/crates/orx/src/commands/up_remote.rs
+index ae392d1d..47fc8457 100644
+--- a/crates/orx/src/commands/up_remote.rs
++++ b/crates/orx/src/commands/up_remote.rs
+@@ -6 +6 @@ use axum::extract::{Query, Request, State};
+-use axum::http::{header, HeaderMap, HeaderValue, StatusCode, Uri};
++use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+@@ -76,2 +76,2 @@ impl remote::gateway::Laptop for Orx {
+-    fn spa(&self, uri: Uri) -> BoxFuture<'static, Response> {
+-        Box::pin(crate::commands::up::spa(uri))
++    fn spa(&self, request: Request) -> BoxFuture<'static, Response> {
++        Box::pin(crate::commands::up::spa(request))
+diff --git a/crates/remote/src/gateway.rs b/crates/remote/src/gateway.rs
+index 9e6588c9..b1a87284 100644
+--- a/crates/remote/src/gateway.rs
++++ b/crates/remote/src/gateway.rs
+@@ -64 +64 @@ pub trait Laptop: Send + Sync {
+-    fn spa(&self, uri: axum::http::Uri) -> BoxFuture<'static, Response>;
++    fn spa(&self, request: Request) -> BoxFuture<'static, Response>;
+@@ -2540 +2540 @@ async fn gateway_fallback(State(session): State<Arc<RemoteSession>>, request: Re
+-            return session.laptop.spa(request.uri().clone()).await;
++            return session.laptop.spa(request).await;
+diff --git a/crates/store-sql/src/ancestors.rs b/crates/store-sql/src/ancestors.rs
+index 5f5f5478..a8943b44 100644
+--- a/crates/store-sql/src/ancestors.rs
++++ b/crates/store-sql/src/ancestors.rs
+@@ -143,0 +144,30 @@ pub fn chat_ancestor_page(
++
++pub fn native_ancestor_page<T: diesel::QueryableByName<Sqlite> + 'static>(
++    conn: &mut diesel::SqliteConnection,
++    session: &str,
++    leaf: &str,
++    tool: Option<&str>,
++    limit: i64,
++) -> QueryResult<Vec<T>> {
++    use diesel::sql_types::Nullable;
++    diesel::sql_query(
++        "WITH RECURSIVE chain(id, parent_id, role, base_native_session_id,
++             result_native_session_id, result_native_message_id, native_harness, possible, depth) AS (
++            SELECT NULL, ?, NULL, NULL, NULL, NULL, NULL, 0, 0
++            UNION ALL
++            SELECT m.id, m.parent_id, m.role, m.base_native_session_id,
++                   m.result_native_session_id, m.result_native_message_id, m.native_harness,
++                   CASE WHEN ? IS NULL THEN 0 ELSE json_array_length(m.parts_json) <> 1
++                        OR json_extract(m.parts_json, '$[0].tool') IS ? END, chain.depth + 1
++            FROM chain JOIN chat_messages m ON m.id = chain.parent_id
++            WHERE m.session_id = ? AND chain.depth < ?
++        )
++        SELECT * FROM chain WHERE depth > 0 ORDER BY depth",
++    )
++    .bind::<Text, _>(leaf)
++    .bind::<Nullable<Text>, _>(tool)
++    .bind::<Nullable<Text>, _>(tool)
++    .bind::<Text, _>(session)
++    .bind::<BigInt, _>(limit)
++    .load(conn)
++}
+diff --git a/crates/store-sql/src/lib.rs b/crates/store-sql/src/lib.rs
+index 99e17d4e..26566c45 100644
+--- a/crates/store-sql/src/lib.rs
++++ b/crates/store-sql/src/lib.rs
+@@ -14 +14,3 @@ pub use admin::{
+-pub use ancestors::{ancestors, ancestors_within, chat_ancestor_page, Ancestors, ChatAncestor};
++pub use ancestors::{
++    ancestors, ancestors_within, chat_ancestor_page, native_ancestor_page, Ancestors, ChatAncestor,
++};
+diff --git a/crates/turns/src/db/transcript.rs b/crates/turns/src/db/transcript.rs
+index 5eba1a15..cbd61fdb 100644
+--- a/crates/turns/src/db/transcript.rs
++++ b/crates/turns/src/db/transcript.rs
+@@ -10,0 +11 @@ const MAX_VISITED: usize = 8192;
++const MAX_CONTINUATIONS: usize = 8;
+@@ -20 +21,13 @@ struct Continuation {
+-static LAST: Mutex<Option<Continuation>> = Mutex::new(None);
++static CONTINUATIONS: Mutex<Vec<Continuation>> = Mutex::new(Vec::new());
++
++impl Continuation {
++    fn remember(self) {
++        let mut recent = CONTINUATIONS.lock().unwrap_or_else(PoisonError::into_inner);
++        recent.retain(|entry| entry.session != self.session);
++        recent.push(self);
++        let mut visited: usize = recent.iter().map(|entry| entry.seen.len()).sum();
++        while recent.len() > MAX_CONTINUATIONS || visited > MAX_VISITED {
++            visited -= recent.remove(0).seen.len();
++        }
++    }
++}
+@@ -31,9 +44,10 @@ pub fn transcript_page(
+-    let resume = LAST
+-        .lock()
+-        .unwrap_or_else(PoisonError::into_inner)
+-        .take_if(|last| {
+-            last.version == version
+-                && last.session == session
+-                && Some(last.leaf.as_str()) == leaf
+-                && Some(last.cursor.as_str()) == before
+-        });
++    let resume = before.and_then(|cursor| {
++        let mut recent = CONTINUATIONS.lock().unwrap_or_else(PoisonError::into_inner);
++        let index = recent.iter().position(|entry| {
++            entry.version == version
++                && entry.session == session
++                && Some(entry.leaf.as_str()) == leaf
++                && entry.cursor == cursor
++        })?;
++        Some(recent.remove(index))
++    });
+@@ -107 +121 @@ pub fn transcript_page(
+-            let last = Continuation {
++            Continuation {
+@@ -113,2 +127,2 @@ pub fn transcript_page(
+-            };
+-            *LAST.lock().unwrap_or_else(PoisonError::into_inner) = Some(last);
++            }
++            .remember();
+diff --git a/crates/turns/src/db/turns.rs b/crates/turns/src/db/turns.rs
+index ed28a6bf..e04cb974 100644
+--- a/crates/turns/src/db/turns.rs
++++ b/crates/turns/src/db/turns.rs
+@@ -516 +516 @@ impl MessageWrites<'_> {
+-#[derive(Queryable, Selectable)]
++#[derive(Queryable, QueryableByName, Selectable)]
+@@ -527,0 +528,8 @@ pub struct BranchMessage {
++#[derive(QueryableByName)]
++struct NativeAncestor {
++    #[diesel(embed)]
++    message: BranchMessage,
++    #[diesel(sql_type = Bool)]
++    possible: bool,
++}
++
+@@ -532,2 +540,2 @@ pub fn visit_branch_until(
+-    tool: &str,
+-    mut visit: impl FnMut(&BranchMessage, bool) -> bool,
++    tool: Option<&str>,
++    mut visit: impl FnMut(&BranchMessage, bool) -> Result<bool>,
+@@ -537,3 +545,7 @@ pub fn visit_branch_until(
+-    let possible_tool = json_array_length(m::parts_json)
+-        .ne(1)
+-        .or(json_extract_string(m::parts_json, "$[0].tool").is(tool));
++    let possible_tool = diesel::dsl::case_when(
++        tool.is_some().into_sql::<Bool>(),
++        json_array_length(m::parts_json)
++            .ne(1)
++            .or(json_extract_string(m::parts_json, "$[0].tool").is(tool.unwrap_or_default())),
++    )
++    .otherwise(false.into_sql::<Bool>());
+@@ -543,6 +555,12 @@ pub fn visit_branch_until(
+-    let mut conn = store.conn();
+-    let mut seen = std::collections::HashSet::new();
+-    let mut next = Some(leaf.to_owned());
+-    while let Some(id) = next {
+-        if !seen.insert(id.clone()) {
+-            break;
++    let first = rows
++        .filter(m::id.eq(leaf))
++        .first(&mut *store.conn())
++        .optional()?;
++    let Some((message, possible)) = first else {
++        let fallback = rows
++            .order((m::created_at.desc(), store_sql::rowid(m::table).desc()))
++            .load(&mut *store.conn())?;
++        for (message, possible) in fallback {
++            if visit(&message, possible)? {
++                break;
++            }
+@@ -550,11 +568,19 @@ pub fn visit_branch_until(
+-        let Some((message, possible)) = rows.filter(m::id.eq(id)).first(&mut *conn).optional()?
+-        else {
+-            if seen.len() == 1 {
+-                for (message, possible) in rows
+-                    .order((m::created_at.desc(), store_sql::rowid(m::table).desc()))
+-                    .load(&mut *conn)?
+-                {
+-                    if visit(&message, possible) {
+-                        break;
+-                    }
+-                }
++        return Ok(());
++    };
++    if visit(&message, possible)? {
++        return Ok(());
++    }
++    let mut seen = std::collections::HashSet::from([message.id]);
++    let mut next = message.parent_id;
++    let mut limit = 32;
++    while let Some(id) = next.take() {
++        let page = store_sql::native_ancestor_page::<NativeAncestor>(
++            &mut store.conn(),
++            session,
++            &id,
++            tool,
++            limit,
++        )?;
++        for NativeAncestor { message, possible } in page {
++            if seen.contains(&message.id) || visit(&message, possible)? {
++                return Ok(());
+@@ -562,4 +588,2 @@ pub fn visit_branch_until(
+-            break;
+-        };
+-        if visit(&message, possible) {
+-            break;
++            seen.insert(message.id);
++            next = message.parent_id;
+@@ -567 +591 @@ pub fn visit_branch_until(
+-        next = message.parent_id;
++        limit = (limit * 4).min(super::links::BRANCH_PAGE as i64);
+@@ -572 +596 @@ pub fn visit_branch_until(
+-pub fn branch_rows(store: &Store, session: &str) -> Result<Vec<BranchMessage>> {
++fn branch_rows(store: &Store, session: &str) -> Result<Vec<BranchMessage>> {
+diff --git a/ui/src/components/CsvTable.tsx b/ui/src/components/CsvTable.tsx
+index 1d96d801..5bd08c35 100644
+--- a/ui/src/components/CsvTable.tsx
++++ b/ui/src/components/CsvTable.tsx
+@@ -3 +2,0 @@ import {
+-  columnFilteringFeature,
+@@ -6 +4,0 @@ import {
+-  createFilteredRowModel,
+@@ -8 +5,0 @@ import {
+-  globalFilteringFeature,
+@@ -38,3 +34,0 @@ const features = tableFeatures({
+-  columnFilteringFeature,
+-  globalFilteringFeature,
+-  filteredRowModel: createFilteredRowModel(),
+@@ -45,3 +38,0 @@ type Row = string[];
+-const includesCell = (row: { original: Row }, columnId: string, query: string) =>
+-  row.original[Number(columnId)]?.toLowerCase().includes(query) ?? false;
+-
+@@ -109,4 +100 @@ export function CsvTable({
+-    globalFilterFn: includesCell,
+-    getColumnCanGlobalFilter: () => true,
+-    state: { globalFilter },
+-  }), [body, columns, globalFilter]));
++  }), [body, columns]));
+@@ -114 +102,4 @@ export function CsvTable({
+-  const { rows } = table.getRowModel();
++  const sortedRows = table.getRowModel().rows;
++  const rows = useMemo(() => globalFilter
++    ? sortedRows.filter((row) => row.original.some((cell) => cell.toLowerCase().includes(globalFilter)))
++    : sortedRows, [sortedRows, globalFilter]);
+diff --git a/ui/vite.config.ts b/ui/vite.config.ts
+index a5e4e8b4..732087e8 100644
+--- a/ui/vite.config.ts
++++ b/ui/vite.config.ts
+@@ -5 +5 @@ import { execFile } from "node:child_process";
+-import { cpSync, createReadStream, readFileSync, statSync } from "node:fs";
++import { cpSync, createReadStream, readFileSync, statSync, writeFileSync } from "node:fs";
+@@ -9,0 +10 @@ import { promisify } from "node:util";
++import { gzipSync } from "node:zlib";
+@@ -175,0 +177,11 @@ export default defineConfig({
++    {
++      name: "dashboard-compression",
++      apply: "build",
++      writeBundle(options, bundle) {
++        for (const name of Object.keys(bundle)) {
++          if (!/^assets\/.*\.(js|css)$/.test(name)) continue;
++          const path = join(options.dir ?? outDir, name);
++          if (statSync(path).size >= 32 * 1024) writeFileSync(path + ".gz", gzipSync(readFileSync(path)));
++        }
++      },
++    },

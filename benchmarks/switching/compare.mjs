@@ -4,8 +4,9 @@ import {createHash} from 'node:crypto'
 import {setTimeout as delay} from 'node:timers/promises'
 import assert from 'node:assert/strict'
 const small=process.argv.includes('--smoke')
-const paths=small?{current:resolve('target/debug/orx-before-switch'),next:resolve('target/debug/orx-before-assets')}:
- Object.fromEntries(['current','next'].map(key=>[key,resolve(key,'orx')]))
+const paths=small?{current:resolve('target/debug/orx-before-switch'),next:resolve('target/debug/orx-before-assets'),paged:resolve('target/debug/orx-before-warm')}:
+ Object.fromEntries(['current','next','paged'].map(key=>[key,resolve(key,'orx')]))
+const orders=[['current','next','paged'],['paged','next','current'],['next','current','paged'],['paged','current','next'],['current','paged','next'],['next','paged','current']]
 process.env.ORX_E2E_BINARY=paths.next
 process.env.TEST_PARALLEL_INDEX='28'
 const {startAgentScripts}=await import(resolve('e2e/src/agent.ts'))
@@ -101,10 +102,10 @@ async function prepare(size,total,distance){
 async function compare(writer,size,total,distance){
  report({phase:'seed'+size,step:0,of:total-2,unit:'messages'})
  const {path,harness,native,confirmed,anchor}=await prepare(size,total,distance)
- report({phase:'return'+size,step:0,of:rounds*2,unit:'visits'})
+ report({phase:'return'+size,step:0,of:rounds*orders[0].length,unit:'visits'})
  let step=0,digest
  for(let j=0;j<rounds;j++){
-  for(const key of j%2?['next','current']:['current','next']){
+  for(const key of orders[j%orders.length]){
    console.log('BEGIN',JSON.stringify({size,key,j}))
    if(step){
     await orx.api(path,{harness:'codex'},'PATCH')
@@ -186,20 +187,21 @@ async function compare(writer,size,total,distance){
     context=b.ns/1e6
     switchRows=a.loaded
     contextRows=b.loaded
-    assert.equal(a.kind,key==='next'?'metadata':'messages')
-    assert.equal(switchRows,total+3+5*step)
-    if(key==='next'){
+    assert.equal(a.kind,key==='current'?'messages':'metadata')
+    if(key==='paged')assert(switchRows>=1&&switchRows<=total+3+5*step)
+    else assert.equal(switchRows,total+3+5*step)
+    if(key!=='current'){
      assert(contextRows<=distance+8)
      if(distance===2048)assert.equal(contextRows,1)
     }else assert(switchRows>=total&&contextRows>=total)
    }
-   measure(++step,{size,j,key,switchMs,delivery,send:delivery-switchMs,...overlap,selection,context,switchRows,switchKind:key==='next'?'metadata':'messages',contextRows,rss,digest},['switchMs','delivery','send','write','selection','context','rss'])
+   measure(++step,{size,j,key,switchMs,delivery,send:delivery-switchMs,...overlap,selection,context,switchRows,switchKind:key==='current'?'messages':'metadata',contextRows,rss,digest},['switchMs','delivery','send','write','selection','context','rss','switchRows'])
   }
  }
 }
 try{
  const hashes=Object.values(paths).map(path=>hash(readFileSync(path)))
- assert.notEqual(...hashes)
+ assert.equal(new Set(hashes).size,3)
  console.log('BINARIES',...hashes)
  orx=await startOrx({agent,outside,codex:true,env:{ORX_E2E_AGENT_LOAD_MODELS:'1'}})
  await orx.onboard()
