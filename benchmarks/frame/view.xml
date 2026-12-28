@@ -1,0 +1,63 @@
+<signal name="loadStart" label="开始时每核一分钟负载" />
+<signal name="loadEnd" label="结束时每核一分钟负载" />
+<signal name="down" label="模拟隧道下行字节" better="lower" />
+<signal name="up" label="模拟隧道上行字节" better="lower" />
+<signal name="block" label="配对组" />
+<signal name="shape" label="文本结构" />
+<signal name="label" label="构建" />
+<signal name="startup" label="请求至放行前的浏览器标记（毫秒）" better="lower" />
+<signal name="sendToLast" label="请求至正文 DOM 完整（毫秒）" better="lower" />
+<signal name="correct" label="内容一致" />
+<signal name="layoutMs" label="排版（毫秒）" better="lower" />
+<signal name="scriptMs" label="脚本（毫秒）" better="lower" />
+<signal name="replacements" label="观测到的单段文本节点更换次数" better="lower" />
+<signal name="verified" label="已核对回复" />
+<signal name="markerRTT" label="计时起点误差上界（毫秒）" />
+<signal name="tail" label="末次放行至正文 DOM 完整上界（毫秒）" better="lower" />
+<signal name="p95gap" label="正文 DOM 采样更新间隔 P95（毫秒）" better="lower" />
+<signal name="updates" label="采到的正文 DOM 更新次数" />
+<signal name="stableVisible" label="末字连续两帧可见" />
+<signal name="stableTail" label="末次放行至末字连续两帧可见上界（毫秒）" better="lower" />
+<signal name="sendToStable" label="请求至末字连续两帧可见（毫秒）" better="lower" />
+<signal name="blocked" label="长任务超过 50 毫秒部分的总时长（毫秒）" better="lower" />
+<signal name="longTasks" label="主线程长任务数" better="lower" />
+<signal name="longest" label="最长任务（毫秒）" better="lower" />
+<signal name="sendToFirst" label="请求至首次采到正文 DOM（毫秒）" better="lower" />
+<signal name="remoteCpu" label="模拟远端服务 CPU（毫秒）" better="lower" />
+<signal name="localCpu" label="本地服务 CPU（毫秒）" better="lower" />
+<signal name="serverCompleted" label="请求至服务端设置完成时间戳（毫秒）" better="lower" />
+<signal name="httpGets" label="HTTP GET 次数" />
+<signal name="socketGets" label="通过 WebSocket 发送的 GET 次数" />
+<signal name="peerGets" label="页面发往模拟远端的 API GET 次数" />
+<signal name="activityGets" label="其中项目活动查询次数" />
+<signal name="historyGets" label="其中当前会话历史查询次数" />
+<signal name="readWindow" label="查询计数窗口（毫秒）" />
+<signal name="composerWait" label="页面导航到检测到输入框（毫秒）" better="lower" />
+<signal name="newSessionAgent" label="新会话首个请求至模拟代理预热暂停点（毫秒）" better="lower" />
+<signal name="firstQueued" label="放行前标记返回至首块入队（毫秒）" />
+<signal name="lastQueued" label="放行前标记返回至末块入队（毫秒）" />
+<signal name="outputSpan" label="代理首末块入队间隔（毫秒）" />
+<signal name="afterOutputLower" label="末块入队到稳定可见下界（毫秒）" better="lower" />
+<signal name="afterOutputUpper" label="末块入队到稳定可见上界（毫秒）" better="lower" />
+<signal name="historyConfirmed" label="请求至完成历史读回（含观察窗口，毫秒）" />
+<signal name="visible" label="稳定可见回复数" />
+<signal name="toFirstUpper" label="首块入队到正文首次采样上界（毫秒）" better="lower" />
+<signal name="toLastUpper" label="末块入队到完整正文上界（毫秒）" better="lower" />
+<signal name="finalFrames" label="完整正文到稳定可见（毫秒）" better="lower" />
+<signal name="sendToSocket" label="请求至首次正文消息回调（毫秒）" />
+<signal name="sendToCommit" label="请求至首次观测到正文 DOM 变更（毫秒）" />
+<signal name="sendToSeen" label="请求至视口首次命中正文字形（毫秒）" />
+<signal name="socketToCommit" label="正文回调至 DOM 变更（毫秒）" />
+<signal name="commitToSeen" label="DOM 变更至视口命中（毫秒）" />
+<signal name="followGap" label="前两次非空正文回调间隔（毫秒）" />
+<signal name="initialChars" label="首次正文 UTF-16 单元数" />
+<signal name="firstParagraphs" label="首次提交时段落数" />
+<signal name="firstParagraphChars" label="首次提交的首段 UTF-16 单元数" />
+<signal name="callbacks" label="正文回调次数" />
+<signal name="sendToLastCallback" label="提交到最后非空正文回调（毫秒）" better="lower" />
+<signal name="sendToFinishCallback" label="提交到完成回调（毫秒）" better="lower" />
+<signal name="sendToFullVisible" label="提交到末字首次可见（毫秒）" better="lower" />
+<view headline="visible">
+  <text>本机调试版，模拟 SSH。同一前端和两份相同对照。每组轮换三个服务实例的顺序。稳定可见要求流式标记已消失且连续两帧检测到末字，几何判定不代表像素已显示。</text>
+  <table name="render" title="本机 TCP 小帧对照" columns="block shape label correct sendToSocket sendToCommit sendToSeen socketToCommit commitToSeen followGap initialChars firstParagraphs firstParagraphChars callbacks sendToLastCallback sendToFinishCallback sendToFullVisible stableVisible sendToStable sendToFirst toFirstUpper toLastUpper finalFrames serverCompleted sendToLast afterOutputLower afterOutputUpper outputSpan firstQueued lastQueued historyConfirmed stableTail tail startup markerRTT down up updates p95gap remoteCpu localCpu layoutMs scriptMs replacements longTasks blocked longest loadStart loadEnd peerGets httpGets socketGets activityGets historyGets readWindow composerWait newSessionAgent" last="108" />
+</view>
