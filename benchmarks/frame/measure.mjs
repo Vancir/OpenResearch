@@ -1,4 +1,5 @@
 import {watchReply} from './viewport.mjs'
+import {createServer} from 'node:http'
 import {createHash} from 'node:crypto'
 import {readFileSync} from 'node:fs'
 import {createRequire} from 'node:module'
@@ -11,6 +12,7 @@ process.env.ORX_E2E_BINARY=bin('candidate')
 const {chromium}=createRequire(resolve('e2e/package.json'))('@playwright/test')
 const {startAgentScripts}=await import(resolve('e2e/src/agent.ts'))
 const {startOutside}=await import(resolve('e2e/src/outside.ts'))
+const {startPageProxy}=await import(resolve('e2e/src/page-proxy.ts'))
 const {startOrx}=await import(resolve('e2e/src/orx.ts'))
 const agent=await startAgentScripts(), outside=await startOutside(), browser=await chromium.launch()
 const smoke=!!process.env.P4_SMOKE
@@ -55,26 +57,32 @@ async function sample(orx,peer,projectId,label,index,n,size){
  const errors=[]
  const pagePath='/projects/'+projectId+'/tasks/'+session.id+'?machine='+id
  const root=join(assets,label)
- let loaded=false
  const modules=new Set()
- const serve=async route=>{
-  const url=new URL(route.request().url())
-  assert.equal(url.origin,orx.url.replace(/\/$/,''))
-  const asset=url.pathname.startsWith('/assets/')
-  const file=asset?url.pathname.slice(1):'index.html'
-  assert(!file.includes('..'))
-  const path=join(root,file)
-  if(asset&&file.endsWith('.js'))modules.add(file)
-  if(!asset)loaded=true
-  await route.fulfill({path})
+ const mime={js:'text/javascript',css:'text/css',html:'text/html',woff2:'font/woff2',svg:'image/svg+xml',png:'image/png'}
+ const files=createServer((req,res)=>{
+  const path=new URL(req.url,'http://localhost').pathname
+  const file=path.startsWith('/projects/')?'index.html':path.slice(1)
+  if(!/^(assets\/[a-zA-Z0-9_.-]+|index\.html|favicon\.svg|update-overlay\.js)$/.test(file)||file.includes('..'))return res.writeHead(404).end()
+  try {
+   const data=readFileSync(join(root,file))
+   if(file.endsWith('.js'))modules.add(file)
+   res.writeHead(200,{'Content-Type':mime[file.split('.').at(-1)]??'application/octet-stream'}).end(data)
+  } catch(e) {
+   errors.push(String(e))
+   res.writeHead(500).end()
+  }
+ })
+ await new Promise((resolve,reject)=>files.once('error',reject).listen(0,'127.0.0.1',resolve))
+ const proxy=await startPageProxy(orx.url,{assets:'http://127.0.0.1:'+files.address().port})
+ const checkTransport=()=>{
+  assert.equal(proxy.openSockets(),1,'event socket')
+  assert.deepEqual(proxy.upgrades,['/api/events/ws'])
+  assert.deepEqual(proxy.streams,[],'unexpected EventSource fallback')
  }
- await page.route(orx.url+pagePath,serve)
- await page.route(orx.url+'/assets/**',serve)
  page.on('pageerror',err=>errors.push(String(err)))
  try {
-  await page.goto(orx.url+pagePath)
+  await page.goto(proxy.url+pagePath)
   await page.getByRole('textbox',{name:/^(Describe |Ask a follow-up)/}).waitFor()
-  assert(loaded)
   const app=[...modules].find(file=>file.startsWith('assets/AppRoot-'))
   assert(app,'Missing application bundle')
   const hash=createHash('sha256').update(readFileSync(join(root,app))).digest('hex')
@@ -92,6 +100,7 @@ async function sample(orx,peer,projectId,label,index,n,size){
   agent.release(warm)
   await page.getByText(ready+' for measurement.',{exact:true}).waitFor()
   await page.getByRole('button',{name:'Stop',exact:true}).waitFor({state:'hidden'})
+  checkTransport()
   const before=traffic()
   const sendTime=await page.evaluate(()=>performance.now())
   await orx.api(url+'/message',{text:token})
@@ -114,6 +123,7 @@ async function sample(orx,peer,projectId,label,index,n,size){
   await page.getByRole('button',{name:'Stop',exact:true}).waitFor({state:'hidden',timeout:30000})
   assert(await page.evaluate(full=>[...document.querySelectorAll('.chat-thread p')].some(p=>p.textContent===full),full))
   await delay(150)
+  checkTransport()
   const after=traffic()
   const down=after.down-before.down,up=after.up-before.up
   assert(down>0&&up>0)
@@ -132,7 +142,12 @@ async function sample(orx,peer,projectId,label,index,n,size){
   if(stable!=null)Object.assign(timing,{stableTail:stable-emit,sendToStable:startup+stable})
   report({row:'render',m:timing})
   report({step:++verified,m:{verified}})
- }finally{await page.close()}
+ }finally{
+  await page.close()
+  await proxy.close()
+  files.closeAllConnections()
+  await new Promise(resolve=>files.close(resolve))
+ }
 }
 try{
 
