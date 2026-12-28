@@ -1,0 +1,12 @@
+<signal name="verified" label="已核对输出数" />
+<signal name="pairs" label="完成的配对数" />
+<signal name="name" label="文本类型" />
+<signal name="round" label="轮次" />
+<signal name="first" label="先测版本" />
+<signal name="oldMs" label="原耗时（毫秒）" better="lower" />
+<signal name="newMs" label="新耗时（毫秒）" better="lower" />
+<signal name="ratio" label="预处理加速倍数" better="higher" />
+<view headline="pairs">
+  <text>每组含 64 次逐步增长的输入及一次完整文本。倍率只涵盖 Markdown 预处理，未计入解析、布局、绘制和网络。</text>
+  <table name="paired" columns="name round first oldMs newMs ratio" last="30" />
+</view>
