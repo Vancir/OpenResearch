@@ -4,7 +4,7 @@ volume=/data/local2/songliu
 cache=$volume/orx-fix-build
 build=$volume/orx-p4-build
 export PATH=$cache/node/bin:/usr/bin:/bin PLAYWRIGHT_BROWSERS_PATH=$cache/browsers
-export P4_BLOCKS=6 TOKIO_WORKER_THREADS=4
+export P4_BLOCKS=8 TOKIO_WORKER_THREADS=4
 progress(){
   printf '::orx:: {"phase":"verify","step":%s,"of":4,"unit":"checks"}\n' "$1"
 }
@@ -36,5 +36,5 @@ node --input-type=module -e "import {writeCounters} from './benchmarks/frame/out
 progress 3
 node --input-type=module -e "import {createRequire} from 'node:module'; const pw=createRequire(process.cwd()+'/e2e/package.json')('@playwright/test'); const b=await pw.chromium.launch(); console.log(b.version()); await b.close()"
 progress 4
-printf '%s\n' '::orx:: {"phase":"setup","step":0,"of":17,"unit":"checks"}'
+printf '%s\n' '::orx:: {"phase":"setup","step":0,"of":22,"unit":"checks"}'
 node benchmarks/frame/measure.mjs

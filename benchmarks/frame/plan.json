@@ -1,9 +1,9 @@
 {
-  "plan":[{"phase":"verify","of":4,"unit":"checks"},{"phase":"setup","of":17,"unit":"checks"},{"phase":"measure","of":108,"unit":"replies"}],
-  "brief":{
-    "question":"Does the 24 ms ACP window reduce Linux release CPU or improve end-to-end visible time without delaying first DOM or short replies?",
-    "healthy":"Verify previously calibrated services and UI. Set up three simulated SSH peers. Six counterbalanced blocks, six workloads, three arms. Report each reply after exact DOM, format, subscription, tool and stored text checks.",
-    "noise":"Shared host load varies. Long baseline replies may take over a minute with DRAIN records. History confirmation includes a grace window, Linux IO includes non-database writes, and the agent clock marks stdout enqueue, not consumer receipt.",
-    "worth_a_flag":"Hash mismatch, lost socket, visibility miss, incorrect content, wrong output timing count, failed readback or a timeout."
-  }
+ "plan":[{"phase":"verify","of":4,"unit":"checks"},{"phase":"setup","of":22,"unit":"checks"},{"phase":"measure","of":96,"unit":"replies"}],
+ "brief":{
+  "question":"Can either the browser bundle or the service changes independently reproduce slow short-reply completion or the mixed Markdown first-body delay?",
+  "healthy":"Four isolated environments and eight blocks. Each case crosses both releases and both browser bundles with every position and ordered neighbor balanced. Verify stored text, formatting, connection and two-frame final glyph visibility.",
+  "noise":"The short-reply absolute difference may be one frame. Use paired ratios and milliseconds, and check the interaction because only the joint arm negotiates remote text deltas.",
+  "worth_a_flag":"A missing visible reply, failed subscription or content mismatch, hash failure, timeout or panic."
+ }
 }

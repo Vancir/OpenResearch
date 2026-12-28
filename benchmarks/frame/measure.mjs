@@ -1,6 +1,6 @@
 import {outputTimes,writeCounters} from './output.mjs'
 import {waitForWarmAgent,peerReads} from './agentProbe.mjs'
-import {schedule,fixture,checkReply} from './fixtures.mjs'
+import {schedule,fixture,checkReply,variants} from './fixtures.mjs'
 import {watchReply} from './viewport.mjs'
 import {availableParallelism,loadavg} from 'node:os'
 import {execFileSync} from 'node:child_process'
@@ -13,7 +13,7 @@ import {setTimeout as delay} from 'node:timers/promises'
 import assert from 'node:assert/strict'
 process.env.TEST_PARALLEL_INDEX='31'
 const bin=label=>join(process.env.P4_CACHE,label,'orx')
-process.env.ORX_E2E_BINARY=bin('paced')
+process.env.ORX_E2E_BINARY=bin('immediate')
 const {chromium}=createRequire(resolve('e2e/package.json'))('@playwright/test')
 const {startAgentScripts}=await import(resolve('e2e/src/agent.ts'))
 const {startOutside}=await import(resolve('e2e/src/outside.ts'))
@@ -28,7 +28,7 @@ const cpu=pid=>{
  return (Number(fields[11])+Number(fields[12]))*1000/hz
 }
 const blocks=Number(process.env.P4_BLOCKS)
-assert([1,6].includes(blocks))
+assert.equal(blocks,8)
 const assets=resolve(process.env.P4_VARIANTS)
 const samples=schedule(blocks)
 const report=data=>console.log('::orx:: '+JSON.stringify(data))
@@ -39,7 +39,7 @@ async function prepare(label,step,operation){
  try{
   const result=await operation()
   console.log('READY',label,step,Math.round(performance.now()-start),'ms')
-  report({phase:'setup',step:++prepared,of:17,unit:'checks'})
+  report({phase:'setup',step:++prepared,of:22,unit:'checks'})
   return result
  }catch(error){
   console.error('SETUP FAILED',label,step,'load',loadavg()[0])
@@ -58,7 +58,7 @@ async function checkLoad(){
 }
 await prepare('host','initial load',checkLoad)
 const agent=await startAgentScripts(), outside=await startOutside(), browser=await chromium.launch()
-let verified=0
+let verified=0,visible=0
 console.log('BROWSER',browser.version())
 const watch=setTimeout(()=>{throw Error('timeout')},3600000)
 async function bounded(name,promise){
@@ -98,9 +98,9 @@ async function sample({orx,projectId,home,id,prefix},index,{block,shape,label,n,
 
  const errors=[]
  const pagePath='/projects/'+projectId+'/tasks/'+session.id+'?machine='+id
- const variant=label==='base'?'base':'integrated'
+ const {ui:variant,service}=variants[label]
  const root=join(assets,variant)
- const parts=label!=='base'
+ const parts=variant==='integrated'
  await page.addInitScript(id=>{
   const send=WebSocket.prototype.send
   window.requestsForParts=[]
@@ -254,7 +254,7 @@ async function sample({orx,projectId,home,id,prefix},index,{block,shape,label,n,
   const sendToLast=startup+marks.last
   const gaps=marks.gaps.sort((a,b)=>a-b)
   const tail=marks.last-emit
-  const timing={block,shape,label,index,n,size,pace,remoteCpu,localCpu,serverCompleted,sendToFirst:startup+marks.first,first:marks.first,last:marks.last,startup,sendToLast,down,up,loadStart,loadEnd:perCore(),layoutMs,scriptMs,replacements:marks.replacements,emit,tail,markerRTT,updates:gaps.length+1,correct:1}
+  const timing={block,shape,label,service,ui:variant,index,n,size,pace,remoteCpu,localCpu,serverCompleted,sendToFirst:startup+marks.first,first:marks.first,last:marks.last,startup,sendToLast,down,up,loadStart,loadEnd:perCore(),layoutMs,scriptMs,replacements:marks.replacements,emit,tail,markerRTT,updates:gaps.length+1,correct:1}
   if(gaps.length)timing.p95gap=gaps[Math.ceil(gaps.length*.95)-1]
 
   const {stable,longTasks,blocked,longest}=marks
@@ -262,8 +262,14 @@ async function sample({orx,projectId,home,id,prefix},index,{block,shape,label,n,
   Object.assign(timing,outputTimes(orx.agentLog,index,n,startRequest,afterMarker,stable))
   Object.assign(timing,{stableVisible:Number(stable!=null),longTasks,blocked,longest})
   if(stable!=null)Object.assign(timing,{stableTail:stable-emit,sendToStable:startup+stable})
+  timing.toFirstUpper=marks.first-timing.firstQueued
+  timing.toLastUpper=marks.last-timing.lastQueued
+  if(stable!=null){
+   timing.finalFrames=stable-marks.last
+   visible++
+  }
   report({row:'render',m:timing})
-  report({step:++verified,m:{verified}})
+  report({step:++verified,m:{verified,visible}})
   report({phase:'measure',step:verified,of:samples.length,unit:'replies'})
  }catch(error){
   console.error('FAILED',index,label,shape,String(error),errors)
@@ -278,12 +284,13 @@ async function sample({orx,projectId,home,id,prefix},index,{block,shape,label,n,
 const servers=[]
 const environments=new Map()
 try{
- for(const label of ['base','immediate','paced']){
-  const binary=bin(label)
+ for(const [label,{service,ui}] of Object.entries(variants)){
+  const binary=bin(service)
+  console.log('PAIR',label,service,ui)
   const orx=await prepare(label,'server',()=>startOrx({agent,outside,binary,env:{ORX_TEST_SPEEDUP:'1'}}))
   servers.push(orx)
   await prepare(label,'onboard',()=>orx.onboard())
-  const host='integrated-'+label,home=orx.addRemote(host,{binary})
+  const host='integrated-'+label.toLowerCase(),home=orx.addRemote(host,{binary})
   const peer=await prepare(label,'connect',async()=>{
    const connection=await orx.connect(host)
    await connection.wait('connected')
@@ -301,6 +308,7 @@ try{
  }
  assert.deepEqual(agent.finish(),[])
  assert.equal(verified,samples.length)
+ assert.equal(visible,samples.length,"expected every final glyph to stay visible")
 }finally{
  console.log('CLOSING',servers.length,'environments')
  try{

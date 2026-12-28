@@ -50,7 +50,13 @@
 <signal name="writeCalls" label="远端进程写调用次数" />
 <signal name="writeBytes" label="远端进程内核记账写入字节" />
 <signal name="writeChars" label="远端进程写调用字节（含管道等）" />
-<view headline="verified">
-  <text>Linux 发布版对照。base 为 P4 原版，immediate 为仅合并已到达文本的整合版，paced 在首块之后加入 24 毫秒窗口。六个平衡区组，每组 18 条。首段记录 DOM 采样。末块入队取模拟代理向标准输出提交后立即采样的时刻。历史回读包含观察等待，不能代表事务耗时。进程写入包含数据库以外的操作。</text>
-  <table name="render" title="发布版配对实验" columns="index block shape label n size pace correct stableVisible sendToStable sendToFirst serverCompleted sendToLast afterOutputLower afterOutputUpper outputSpan firstQueued lastQueued historyConfirmed writeCalls writeBytes writeChars stableTail tail startup emit markerRTT first last down up updates p95gap remoteCpu localCpu layoutMs scriptMs replacements longTasks blocked longest loadStart loadEnd peerGets httpGets socketGets activityGets historyGets readWindow composerWait newSessionAgent" last="108" />
+<signal name="visible" label="稳定可见回复数" />
+<signal name="service" label="服务版本" />
+<signal name="ui" label="界面版本" />
+<signal name="toFirstUpper" label="首块入队到正文首次采样上界（毫秒）" better="lower" />
+<signal name="toLastUpper" label="末块入队到完整正文上界（毫秒）" better="lower" />
+<signal name="finalFrames" label="完整正文到稳定可见（毫秒）" better="lower" />
+<view headline="visible">
+  <text>交叉对照 P4 与立即合并版的服务和界面。只有两端都升级才协商远程增量。每个场景八组，混合正文分别带和不带工具与推理记录。首段记录动画帧采样到正文的时刻，完成以末字连续两帧可见为准。</text>
+  <table name="render" title="发布版配对实验" columns="index block shape label service ui n size pace correct stableVisible sendToStable sendToFirst toFirstUpper toLastUpper finalFrames serverCompleted sendToLast afterOutputLower afterOutputUpper outputSpan firstQueued lastQueued historyConfirmed writeCalls writeBytes writeChars stableTail tail startup emit markerRTT first last down up updates p95gap remoteCpu localCpu layoutMs scriptMs replacements longTasks blocked longest loadStart loadEnd peerGets httpGets socketGets activityGets historyGets readWindow composerWait newSessionAgent" last="96" />
 </view>

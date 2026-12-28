@@ -1,10 +1,17 @@
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
 
+export const variants = {
+  base: {service:'base',ui:'base'},
+  uiOnly: {service:'base',ui:'integrated'},
+  serverOnly: {service:'immediate',ui:'base'},
+  immediate: {service:'immediate',ui:'integrated'},
+}
+
 const inputs = [
-  ['tinyPaced',4,256,10], ['plainBurst',256,64,0], ['plainPaced',256,64,10],
-  ['mixedBurst',64,1024,0], ['mixedPaced',64,1024,10],
-  ['longBurst',320,1024,0],
+  ['tinyPaced',4,256,10],
+  ['mixedBurst',64,1024,0],
+  ['mixedBody',64,1024,0],
 ]
 
 export function schedule(blocks) {
@@ -13,11 +20,9 @@ export function schedule(blocks) {
   const orderBy=key=>(a,b)=>rank(key(a)).localeCompare(rank(key(b)))
   for (let block=0;block<blocks;block++){
     for (const [shape,n,size,pace] of inputs.toSorted(orderBy(([name])=>block+'/'+name))){
-      const labels=['base','immediate','paced']
-      labels.sort(orderBy(label=>shape+'/'+label))
-      const off=Math.floor(block/2)%labels.length
-      const order=labels.slice(off).concat(labels.slice(0,off))
-      if(block%2)order.reverse()
+      const labels=Object.keys(variants).sort(orderBy(label=>shape+'/'+label))
+      const row=block<4?[0,1,3,2]:[0,3,1,2]
+      const order=row.map(offset=>labels[(offset+block)%4])
       for(const label of order)samples.push({block,shape,label,n,size,pace})
     }
   }
@@ -28,7 +33,7 @@ export function fixture(shape,n,size) {
   const mixed=shape.startsWith('mixed')
   const thought='Check the unit conversion before interpreting the results.'
   const plan='Check units '+('核对🌱 '.repeat(750))
-  const prelude=mixed?[{think:thought},{plan}]:[]
+  const prelude=shape==='mixedBurst'?[{think:thought},{plan}]:[]
   const chunks=[],visible=[]
   const template='Training loss decreased after the warmup period. The validation error remained stable across the three seeds. '
   for(let i=0;i<n;i++){
