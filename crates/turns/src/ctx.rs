@@ -7,14 +7,14 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::db::StoredChatTurn;
 use crate::db::TurnsDb;
-use crate::db::{StoredChatMessage, StoredChatTurn};
 use crate::steer::SteerReceiver;
 use crate::targets::{
     attach_target_event, cap_tool_parts, settled_output_bytes, tool_state_signature,
     TOOL_TARGET_INSPECTION_CAP, TOOL_TARGET_SCAN_BYTES,
 };
-use crate::{classify_turn_failure, stored_parts, stored_to_wire, TurnEvent, Turns};
+use crate::{classify_turn_failure, stored_to_wire, TurnEvent, Turns};
 use agents::contract::{DeliveryState, Resume};
 use agents::transcript::{
     upsert_preserving_children, ContextUsage, MessagePhase, SteerMessage, WireMessage, WirePart,
@@ -948,19 +948,12 @@ impl TurnCtx {
             store_sql::skip_flush(&mut store.conn())?;
         }
 
-        let has_prompt = self
-            .assistant
-            .parts
-            .iter()
-            .any(|part| part.prompt.is_some());
         let host = self.host.clone();
         let bytes = host.write_messages(&store, |messages| {
-            if has_prompt {
-                if let Some(stored) = Turns::message(&store, &self.assistant.id)? {
-                    self.adopt_resolved_prompts(&stored);
-                }
+            let prompts = Turns::checkpoint_prompts(&store, &self.assistant)?;
+            if !prompts.is_empty() {
+                self.adopt_resolved_prompts(&prompts);
             }
-
             TurnsDb(&store).write_chat_turn_checkpoint(checkpoint)?;
             let bytes = messages.checkpoint(self)?;
             for id in &self.read_steers {
@@ -1000,8 +993,7 @@ impl TurnCtx {
         Ok(())
     }
 
-    fn adopt_resolved_prompts(&mut self, stored: &StoredChatMessage) {
-        let persisted = stored_parts(stored);
+    fn adopt_resolved_prompts(&mut self, persisted: &[WirePart]) {
         for part in &mut self.assistant.parts {
             let Some(prompt) = part.prompt.as_mut() else {
                 continue;

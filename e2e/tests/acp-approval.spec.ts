@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
 import type { Page } from '@playwright/test'
+import type { WireMessage } from '../../ui/src/api.gen.ts'
 import { expect, send, test } from '../src/test.ts'
 
 async function selectApproval(page: Page, name: string) {
@@ -75,4 +76,36 @@ test('ACP auto-approval keeps persistent grants and mode changes manual, and can
   await expect.poll(() => readFileSync(orx.agentLog).subarray(offset).toString()).toContain('"outcome":"cancelled"')
   expect(readFileSync(orx.agentLog).subarray(offset).toString()).not.toContain('"outcome":"selected"')
   await expect(page.getByRole('button', { name: 'Allow late action', exact: true })).toBeHidden()
+})
+
+test('ACP keeps each permission answer when later text checkpoints grow', async ({ page, agent, launchOrx }) => {
+  const orx = await launchOrx()
+  await orx.onboard()
+  const project = await orx.createProject('checkpoint-answers')
+  const prompt = 'Check both reports.'
+  const body = '测量结果 🌱 '.repeat(4096)
+  agent.script(prompt, [
+    { say: 'Starting.' }, { permission: 'Inspect the first report' },
+    { say: body }, { hold: 'first-report' }, { say: 'First done.' },
+    { permission: 'Inspect the second report' }, { say: 'Finished.' },
+  ])
+  await project.open(page)
+  await send(page, prompt)
+  await page.getByRole('button', { name: 'Allow this action', exact: true }).click()
+  await agent.reached('first-report')
+  const session = new URL(page.url()).pathname.split('/').at(-1)
+  const reply = async () => (await orx.api<{ messages: WireMessage[] }>(`/api/chat/sessions/${session}/history`)).messages.at(-1)!
+  try {
+    await expect.poll(async () => (await reply()).parts.some(part => part.text === body)).toBe(true)
+    const saved = await reply()
+    expect(saved.completedAt).toBeNull()
+    expect(saved.parts.find(part => part.prompt)?.prompt).toMatchObject({ resolved: true, approved: true })
+  } finally {
+    agent.release('first-report')
+  }
+  await page.getByRole('button', { name: 'Reject this action', exact: true }).click()
+  await expect.poll(async () => (await reply()).completedAt != null).toBe(true)
+  const saved = await reply()
+  expect(saved.parts.flatMap(part => part.prompt ? [part.prompt.approved] : [])).toEqual([true, false])
+  expect(saved.parts.filter(part => part.type === 'text').map(part => part.text).join('')).toBe('Starting.' + body + 'First done.Finished.')
 })

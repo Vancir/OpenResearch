@@ -1,7 +1,7 @@
 use super::schema;
 use super::TurnsDb;
 use crate::{stored_to_wire, TurnEvent, Turns};
-use agents::transcript::WireMessage;
+use agents::transcript::{WireMessage, WirePart};
 use diesel::prelude::*;
 use diesel::sql_types::{BigInt, Bool, Text};
 use std::borrow::Cow;
@@ -682,6 +682,40 @@ impl Turns {
             .select(StoredChatMessage::as_select())
             .first(&mut *store.conn())
             .optional()?)
+    }
+
+    pub(crate) fn checkpoint_prompts(
+        store: &Store,
+        message: &WireMessage,
+    ) -> Result<Vec<WirePart>> {
+        use diesel::sqlite::expression::dsl::jsonb_extract_jsonb_1;
+        use schema::chat_messages as m;
+
+        let mut prompts = message
+            .parts
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.prompt.is_some());
+        let Some((index, part)) = prompts.next() else {
+            return Ok(Vec::new());
+        };
+        if prompts.next().is_none() {
+            let stored = m::table
+                .find(&message.id)
+                .select(jsonb_extract_jsonb_1(m::parts_json, format!("$[{index}]")))
+                .first::<Option<serde_json::Value>>(&mut *store.conn())
+                .optional()?;
+            let Some(value) = stored else {
+                return Ok(Vec::new());
+            };
+            if let Some(value) = value.filter(|v| v["id"] == part.id) {
+                return Ok(vec![serde_json::from_value(value)?]);
+            }
+        }
+        Ok(Self::message(store, &message.id)?
+            .as_ref()
+            .map(crate::stored_parts)
+            .unwrap_or_default())
     }
 
     pub fn latest_replies(store: &Store, session_id: &str) -> Result<Vec<StoredChatMessage>> {
