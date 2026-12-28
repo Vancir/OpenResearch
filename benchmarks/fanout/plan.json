@@ -1,0 +1,9 @@
+{
+ "plan":[{"phase":"verify","of":3},{"phase":"measure","of":24,"unit":"replies"}],
+ "brief":{
+   "question":"How much do four subscribers and cache spills cost on a pinned immediate build?",
+   "healthy":"Reusing the Linux service. A fresh test service for each of 24 replies; verify all sockets and persisted text.",
+   "noise":"Large wire bytes at 3.25 MiB or with tools are the effect under investigation. RSS is the high-water mark since startup.",
+   "worth_a_flag":"Any socket timeout, resync, protocol mismatch, or reconstructed content discrepancy."
+ }
+}
