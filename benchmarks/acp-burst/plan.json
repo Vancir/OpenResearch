@@ -1,0 +1,9 @@
+{
+  "plan":[{"phase":"setup","of":6,"unit":"checks"},{"phase":"measure","of":36,"unit":"replies"}],
+  "brief":{
+    "question":"What does suppressing repeated ACP owner writes change when releasing the same response in 16 or 256 uninterrupted chunks?",
+    "healthy":"Two local debug services. Each has start, onboard and project creation steps. Six alternating paired blocks, three shapes. Only completed replies advance verification.",
+    "noise":"The first agent launch and service shutdown can take longer than a measured burst. The ready time is outside the primary timing. Process CPU is quantized to centiseconds. RSS is sampled only at the endpoints.",
+    "worth_a_flag":"Timeout at completion, wrong number of chunks, different message content, missing append, resync, disconnect, or failed history check."
+  }
+}
