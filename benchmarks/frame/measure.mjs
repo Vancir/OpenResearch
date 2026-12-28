@@ -1,3 +1,4 @@
+import {waitForWarmAgent} from './agentProbe.mjs'
 import {fixture} from './fixtures.mjs'
 import {measureMounted} from './mounted.mjs'
 import {createServer} from 'node:http'
@@ -103,7 +104,7 @@ async function sample(orx,prefix,projectId,id){
   const warm='Warm up'
   agent.script(warm,[{say:ready},{hold:warm},{say:' for measurement.'}])
   await prepare('warm-request',orx.api(url+'/message',{text:warm}))
-  await prepare('warm-agent',agent.reached(warm))
+  await prepare('warm-agent',waitForWarmAgent(orx,url,agent.reached(warm)))
   await prepare('warm-partial',page.getByText(ready,{exact:true}).waitFor())
   agent.release(warm)
   await page.getByText(ready+' for measurement.',{exact:true}).waitFor()
