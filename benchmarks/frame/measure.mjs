@@ -45,8 +45,9 @@ const perCore=()=>loadavg()[0]/cores
 async function checkLoad(){
  const start=performance.now()
  while(perCore()>3){
-  if(performance.now()-start>=240000)throw Error('Host remained overloaded before measurement')
-  console.log('LOAD',loadavg()[0],'on',cores,'logical CPUs')
+  const elapsed=Math.floor((performance.now()-start)/1000)
+  if(elapsed>=1200)throw Error('Host remained overloaded before measurement')
+  console.log('LOAD',loadavg()[0],'on',cores,'logical CPUs, waiting for <=',3*cores,'after',elapsed,'seconds of 1200')
   await delay(10000)
  }
 }
