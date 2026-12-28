@@ -675,8 +675,7 @@ pub(super) async fn connect(
         tokio::time::timeout(system::clock::paced(INITIALIZATION_BOUND), ready_receiver).await;
     match initialized {
         Ok(Ok(Ok((connection, initialized)))) => {
-            wire.owner.lock().unwrap()["state"]["initialized"] = initialized.clone();
-            wire.persist()?;
+            wire.set_owner_state("initialized", initialized.clone())?;
             return Ok(Arc::new(Client {
                 alphaxiv_signed_in,
                 skills,

@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
 import type { Page } from '@playwright/test'
+import type { WireMessage } from '../../ui/src/api.gen.ts'
 import type { Agent } from '../src/agent.ts'
 import { SPEEDUP, type Orx } from '../src/orx.ts'
 import { expect, send, test } from '../src/test.ts'
@@ -102,4 +103,43 @@ test('an ACP permission card and running command survive a crash on the adopted 
   await expect(page.getByRole('button', { name: 'Stop', exact: true })).toBeHidden()
   await expect(page.getByText(/before this turn finished/)).toBeHidden()
   expect(readFileSync(orx.agentLog, 'utf8')).toContain('COMMAND_FINISHED')
+})
+
+test('buffered ACP text survives a crash and respects thought and tool boundaries', async ({ agent, launchOrx }) => {
+  const orx = await launchOrx()
+  await orx.onboard()
+  const project = await orx.createProject('restart-stream')
+  const { session } = await orx.api<{ session: { id: string } }>('/api/chat/sessions', { projectId: project.id })
+  const url = '/api/chat/sessions/' + session.id
+  const replies = async () => (await orx.api<{ messages: WireMessage[] }>(url + '/history')).messages.filter(m => m.role === 'assistant')
+  const before = Array.from({ length: 96 }, (_, i) => '前🌱' + i + ' ')
+  const during = Array.from({ length: 160 }, (_, i) => '中🌿' + i + ' ')
+  const after = Array.from({ length: 96 }, (_, i) => '后🌳' + i + ' ')
+  const prompt = 'Stream the results.'
+  agent.script(prompt, [
+    ...before.map(say => ({ say })), { hold: 'before-crash' },
+    ...during.map(say => ({ say })), { think: 'Check the numbers' },
+    { say: 'Checked' }, { say: ' twice' }, { hold: 'running-tool', tool: true },
+    ...after.map(say => ({ say })),
+  ])
+  await orx.api(url + '/message', { text: prompt })
+  await agent.reached('before-crash')
+  await expect.poll(async () => (await replies())[0]?.parts[0]?.text).toBe(before.join(''))
+  const id = (await replies())[0]!.id
+  await orx.restart('SIGKILL', { meanwhile: async () => {
+    agent.release('before-crash')
+    await agent.reached('running-tool')
+  } })
+  try {
+    await expect.poll(async () => (await replies())[0]?.parts.map(p => p.type)).toEqual(['text', 'reasoning', 'text', 'tool'])
+  } finally {
+    agent.release('running-tool')
+  }
+  await expect.poll(async () => (await replies())[0]?.completedAt != null).toBe(true)
+  const stored = await replies()
+  expect(stored.map(m => m.id)).toEqual([id])
+  expect(stored[0]!.parts.map(p => p.type)).toEqual(['text', 'reasoning', 'text', 'tool', 'text'])
+  expect(stored[0]!.parts.filter(p => p.type !== 'tool').map(p => p.text)).toEqual([
+    before.join('') + during.join(''), 'Check the numbers', 'Checked twice', after.join(''),
+  ])
 })

@@ -338,7 +338,8 @@ test('remote appends reuse reasoning and tool parts and restart from a snapshot 
     legacy.send({ type: 'subscribe', id: 1, machine: remote!.id, prefixes: true, prefixOverflow: true })
     await expect.poll(() => legacy.states(1)).toContain('ready')
     agent.script('Measure it.', [
-      { think: thought }, { plan }, { say: start }, { say: more }, { hold: 'reload-parts' }, { say: next }, { say: end },
+      { think: thought }, { plan }, { say: start }, { say: more }, { hold: 'reload-parts' },
+      { say: next }, { hold: 'snapshot-received' }, { say: end },
     ])
     await orx.api(chat.url + '/message', { text: 'Measure it.' })
     await agent.reached('reload-parts')
@@ -348,6 +349,10 @@ test('remote appends reuse reasoning and tool parts and restart from a snapshot 
     await expect(page.getByText(start + more, { exact: true })).toBeVisible()
     await expect.poll(() => window.states(remote!.id)).toEqual(['ready', 'ready'])
     agent.release('reload-parts')
+    await agent.reached('snapshot-received')
+    await expect(page.getByText(start + more + next, { exact: true })).toBeVisible()
+    expect(has('chat.message', start + more + next, [end])).toBe(true)
+    agent.release('snapshot-received')
     const full = start + more + next + end
     await expect(page.getByText(full, { exact: true })).toBeVisible()
     await expect(page.getByRole('button', { name: 'Stop', exact: true })).toBeHidden()
