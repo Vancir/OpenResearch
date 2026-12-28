@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 use tokio::sync::{Notify, Semaphore};
+use tokio::time::{timeout_at, Duration, Instant};
 
 use keep::{Kept, KeptHandle};
 use system::error::Result;
@@ -403,7 +404,7 @@ pub(super) fn connect(
             let mut messages = Messages {
                 lines,
                 pending: None,
-                last_text_session: None,
+                last_text: None,
             };
             let mut injected = None;
             loop {
@@ -439,7 +440,7 @@ pub(super) fn connect(
                     let Some(next) = next else {
                         break;
                     };
-                    next
+                    messages.batch(&incoming, next).await
                 };
                 incoming
                     .offset
@@ -563,37 +564,47 @@ pub(super) fn connect(
 struct Messages {
     lines: keep::KeptLines,
     pending: Option<Result<Option<(Value, u64)>>>,
-    last_text_session: Option<String>,
+    last_text: Option<(String, Instant)>,
 }
 
 impl Messages {
     async fn next(&mut self, wire: &Wire) -> Result<Option<(Value, u64)>> {
-        let next = match self.pending.take() {
-            Some(next) => next?,
-            None => next_message(&mut self.lines, &wire.discarded).await?,
-        };
-        let Some((mut message, mut offset)) = next else {
-            return Ok(None);
-        };
+        match self.pending.take() {
+            Some(next) => next,
+            None => next_message(&mut self.lines, &wire.discarded).await,
+        }
+    }
+
+    async fn batch(
+        &mut self,
+        wire: &Wire,
+        (mut message, mut offset): (Value, u64),
+    ) -> (Value, u64) {
         let Some((session, first)) = plain_text(&message).filter(|_| {
             wire.durable.load(std::sync::atomic::Ordering::SeqCst)
                 && wire.io.owns(&message["params"])
         }) else {
-            self.last_text_session = None;
-            return Ok(Some((message, offset)));
+            self.last_text = None;
+            return (message, offset);
         };
-        if self.last_text_session.as_deref() != Some(session) {
-            self.last_text_session = Some(session.to_owned());
-            return Ok(Some((message, offset)));
-        }
+        let Some((_, last)) = self.last_text.as_mut().filter(|(id, _)| id == session) else {
+            self.last_text = Some((session.to_owned(), Instant::now()));
+            return (message, offset);
+        };
 
         const MAX_BYTES: usize = 64 * 1024;
+        let deadline = *last + Duration::from_millis(24);
         let mut tail = String::new();
         for _ in 1..64 {
             if first.len() + tail.len() >= MAX_BYTES {
                 break;
             }
-            self.pending = next_message(&mut self.lines, &wire.discarded).now_or_never();
+            let read = next_message(&mut self.lines, &wire.discarded);
+            self.pending = if Instant::now() >= deadline {
+                read.now_or_never()
+            } else {
+                timeout_at(deadline, read).await.ok()
+            };
             let Some(Ok(Some((next, end)))) = &self.pending else {
                 break;
             };
@@ -610,7 +621,8 @@ impl Messages {
         if let Value::String(text) = &mut message["params"]["update"]["content"]["text"] {
             text.push_str(&tail);
         }
-        Ok(Some((message, offset)))
+        *last = Instant::now();
+        (message, offset)
     }
 }
 
