@@ -1,0 +1,162 @@
+import {watchReply} from './viewport.mjs'
+import {createHash} from 'node:crypto'
+import {readFileSync} from 'node:fs'
+import {createRequire} from 'node:module'
+import {resolve,join} from 'node:path'
+import {setTimeout as delay} from 'node:timers/promises'
+import assert from 'node:assert/strict'
+process.env.TEST_PARALLEL_INDEX='31'
+const bin=label=>join(process.env.P4_CACHE,label,'orx')
+process.env.ORX_E2E_BINARY=bin('candidate')
+const {chromium}=createRequire(resolve('e2e/package.json'))('@playwright/test')
+const {startAgentScripts}=await import(resolve('e2e/src/agent.ts'))
+const {startOutside}=await import(resolve('e2e/src/outside.ts'))
+const {startOrx}=await import(resolve('e2e/src/orx.ts'))
+const agent=await startAgentScripts(), outside=await startOutside(), browser=await chromium.launch()
+const smoke=!!process.env.P4_SMOKE
+
+const assets=resolve(process.env.P4_VARIANTS)
+const variants=['remote','normalized','framed']
+const order=[[0,1,2],[2,1,0],[1,2,0],[0,2,1],[2,0,1],[1,0,2]]
+const labels=smoke?variants:order.flatMap(ids=>ids.map(i=>variants[i]))
+const visits=smoke?[[24,2048],[80,1024]]:[[24,2048],[320,1024]]
+const report=data=>console.log('::orx:: '+JSON.stringify(data))
+let verified=0
+report({phase:'setup',step:1,of:1,unit:'environments'})
+report({phase:'measure',step:0,of:labels.length*visits.length,unit:'replies'})
+const watch=setTimeout(()=>{throw Error('timeout')},1800000)
+async function until(test,label,attempts=1000) {
+ for(let i=0;i<attempts;i++){
+  if(await test())return
+  await delay(30)
+ }
+ throw Error(label)
+}
+async function sample(orx,peer,projectId,label,index,n,size){
+ const {prefix,id,home}=peer
+ const traffic=()=>{
+  let up=0,down=0
+  for(const line of readFileSync(join(home,'tunnel-bytes'),'utf8').trim().split('\n')){
+   const [d,u]=line.split(' ').map(Number)
+   up+=u;down+=d
+  }
+  return {up,down}
+ }
+ const {session}=await orx.api(prefix+'/api/chat/sessions',{projectId})
+ const url=prefix+'/api/chat/sessions/'+session.id
+ const token='Probe '+String(index).padStart(3,'0')+' '+n+' '+size
+ const gate=j=>token+' chunk '+j
+ const chunks=Array.from({length:n},(_,i)=>String(i).padStart(5,'0')+' '+'abcdefg '.repeat(size/8-1)+'yz')
+ const full=chunks.join('')
+ assert.equal(full.length,n*size)
+ agent.script(token,chunks.flatMap((say,i)=>[{hold:gate(i)},{say}]))
+ const page=await browser.newPage()
+
+ const errors=[]
+ const pagePath='/projects/'+projectId+'/tasks/'+session.id+'?machine='+id
+ const root=join(assets,label)
+ let loaded=false
+ const modules=new Set()
+ const serve=async route=>{
+  const url=new URL(route.request().url())
+  assert.equal(url.origin,orx.url.replace(/\/$/,''))
+  const asset=url.pathname.startsWith('/assets/')
+  const file=asset?url.pathname.slice(1):'index.html'
+  assert(!file.includes('..'))
+  const path=join(root,file)
+  if(asset&&file.endsWith('.js'))modules.add(file)
+  if(!asset)loaded=true
+  await route.fulfill({path})
+ }
+ await page.route(orx.url+pagePath,serve)
+ await page.route(orx.url+'/assets/**',serve)
+ page.on('pageerror',err=>errors.push(String(err)))
+ try {
+  await page.goto(orx.url+pagePath)
+  await page.getByRole('textbox',{name:/^(Describe |Ask a follow-up)/}).waitFor()
+  assert(loaded)
+  const app=[...modules].find(file=>file.startsWith('assets/AppRoot-'))
+  assert(app,'Missing application bundle')
+  const hash=createHash('sha256').update(readFileSync(join(root,app))).digest('hex')
+  const pin=readFileSync('benchmarks/frame/variants.sha256','utf8')
+  assert(pin.split('\n').includes(hash+'  '+label+'/'+app),'unrecognized UI build')
+  console.log('BUNDLE',label,app,hash)
+  await delay(150)
+  await page.waitForFunction(()=>document.visibilityState==='visible')
+  const ready='Ready '+index
+  const warm='Warm up '+index
+  agent.script(warm,[{say:ready},{hold:warm},{say:' for measurement.'}])
+  await orx.api(url+'/message',{text:warm})
+  await agent.reached(warm)
+  await page.getByText(ready,{exact:true}).waitFor()
+  agent.release(warm)
+  await page.getByText(ready+' for measurement.',{exact:true}).waitFor()
+  await page.getByRole('button',{name:'Stop',exact:true}).waitFor({state:'hidden'})
+  const before=traffic()
+  const sendTime=await page.evaluate(()=>performance.now())
+  await orx.api(url+'/message',{text:token})
+  await agent.reached(gate(0))
+  const startRequest=performance.now()
+  const start=await page.evaluate(watchReply,{length:full.length,prefix:'00000 '})
+  const t=performance.now()
+  const markerRTT=t-startRequest
+  const startup=start-sendTime
+  for(let i=0;i<n;i++){
+   if(i)await agent.reached(gate(i))
+   agent.release(gate(i))
+   if(i<n-1)await delay(10)
+  }
+  const emit=performance.now()-t
+
+  await page.waitForFunction(()=>window.measure.finished,null,{timeout:120000})
+  const marks=await page.evaluate(full=>({...window.measure,correct:[...document.querySelectorAll('.chat-thread p')].some(p=>p.textContent===full)}),full)
+  assert(marks.correct&&!marks.regressed)
+  await page.getByRole('button',{name:'Stop',exact:true}).waitFor({state:'hidden',timeout:30000})
+  assert(await page.evaluate(full=>[...document.querySelectorAll('.chat-thread p')].some(p=>p.textContent===full),full))
+  await delay(150)
+  const after=traffic()
+  const down=after.down-before.down,up=after.up-before.up
+  assert(down>0&&up>0)
+  const {messages}=await orx.api(url+'/history')
+  assert(messages.at(-1).completedAt!=null,'stored completion')
+  assert.equal(messages.at(-1).parts.map(p=>p.text??'').join('')===full,true,'stored reply')
+  assert.deepEqual(errors,[])
+  const sendToLast=startup+marks.last
+  const gaps=marks.gaps.sort((a,b)=>a-b)
+  const tail=marks.last-emit
+  const timing={label,index,n,size,first:marks.first,last:marks.last,startup,sendToLast,down,up,emit,tail,markerRTT,updates:gaps.length+1,correct:1}
+  if(gaps.length)timing.p95gap=gaps[Math.ceil(gaps.length*.95)-1]
+
+  const {stable,longTasks,blocked,longest}=marks
+  Object.assign(timing,{stableVisible:Number(stable!=null),longTasks,blocked,longest})
+  if(stable!=null)Object.assign(timing,{stableTail:stable-emit,sendToStable:startup+stable})
+  report({row:'render',m:timing})
+  report({step:++verified,m:{verified}})
+ }finally{await page.close()}
+}
+try{
+
+ const orx=await startOrx({agent,outside,binary:bin('candidate'),env:{ORX_TEST_SPEEDUP:'1'}})
+ try {
+  await orx.onboard()
+  const host='frame',home=orx.addRemote(host,{binary:bin('candidate')})
+  await orx.api('/api/remote/hosts',{command:host,keepMatched:false})
+  const {id}=await orx.api('/api/remote/sessions',{host})
+  await until(async()=>(await orx.api('/api/remote/sessions/'+id)).status==='connected','connect')
+  const prefix='/_orx/workspaces/'+id
+  await orx.onboard(prefix)
+  const {project}=await orx.api(prefix+'/api/projects',{name:'frame',path:join(home,'projects','frame'),createFolder:true,requireNewFolder:true,initializeGit:true})
+  for(const [i,label] of labels.entries()){
+   for(const [visit,[n,size]] of visits.entries()){
+    await sample(orx,{prefix,id,home},project.id,label,i*visits.length+visit,n,size)
+   }
+  }
+ } finally {await orx.close()}
+ assert.deepEqual(agent.finish(),[])
+ assert.equal(verified,labels.length*visits.length)
+}finally{
+ clearTimeout(watch)
+ await browser.close()
+ await outside.close()
+ await agent.close()
+}
