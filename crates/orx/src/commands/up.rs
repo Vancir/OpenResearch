@@ -1006,14 +1006,10 @@ async fn serve_listeners(
         axum::extract::connect_info::IntoMakeServiceWithConnectInfo<Router, SocketAddr>,
     )>,
 ) -> std::io::Result<()> {
-    use axum::serve::ListenerExt as _;
-    use remote::gateway::configure_dashboard_socket;
-
-    let listener = listener.tap_io(configure_dashboard_socket);
     match remote {
         Some((remote_listener, remote_app)) => tokio::select! {
             result = axum::serve(listener, app) => result,
-            result = axum::serve(remote_listener.tap_io(configure_dashboard_socket), remote_app) => result,
+            result = axum::serve(remote_listener, remote_app) => result,
         },
         None => axum::serve(listener, app).await,
     }

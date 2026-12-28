@@ -10,7 +10,6 @@ use axum::extract::{DefaultBodyLimit, Request, State};
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use axum::serve::ListenerExt as _;
 use axum::{Json, RequestExt as _, Router};
 use futures::stream::{try_unfold, TryStreamExt as _};
 use serde::{Deserialize, Serialize};
@@ -50,12 +49,6 @@ const QUESTION_LEAD: Duration = Duration::from_millis(5);
 pub const DASHBOARD_PROTOCOL: u32 = 10;
 pub const BUILD_HEADER: &str = "x-orx-build";
 pub const PROTOCOL_HEADER: &str = "x-orx-protocol";
-
-pub fn configure_dashboard_socket(stream: &mut tokio::net::TcpStream) {
-    if let Err(error) = stream.set_nodelay(true) {
-        eprintln!("orx: could not enable TCP_NODELAY on a dashboard connection: {error}");
-    }
-}
 
 pub trait Laptop: Send + Sync {
     fn build_id(&self) -> &'static str;
@@ -570,7 +563,7 @@ impl RemoteSessionManager {
         let laptop = self.laptop.clone();
         let task = tokio::spawn(async move {
             if let Err(error) = axum::serve(
-                listener.tap_io(configure_dashboard_socket),
+                listener,
                 laptop.gateway_router(workspace_router(gateway_session.clone()), gateway_session),
             )
             .await
