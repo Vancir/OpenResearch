@@ -8,10 +8,10 @@
 <signal name="label" label="构建" />
 <signal name="n" label="段数" />
 <signal name="size" label="平均每段字节" />
-<signal name="first" label="首段显示（毫秒）" better="lower" />
-<signal name="last" label="末段显示（毫秒）" better="lower" />
-<signal name="startup" label="请求到首段释放（毫秒）" better="lower" />
-<signal name="sendToLast" label="请求到完整显示（毫秒）" better="lower" />
+<signal name="first" label="起始标记至首次采到正文 DOM（毫秒）" better="lower" />
+<signal name="last" label="起始标记至正文 DOM 完整（毫秒）" better="lower" />
+<signal name="startup" label="请求至放行前的浏览器标记（毫秒）" better="lower" />
+<signal name="sendToLast" label="请求至正文 DOM 完整（毫秒）" better="lower" />
 <signal name="emit" label="发块放行窗口（毫秒）" />
 <signal name="correct" label="内容一致" />
 <signal name="layoutMs" label="排版（毫秒）" better="lower" />
@@ -19,20 +19,20 @@
 <signal name="replacements" label="观测到的单段文本节点更换次数" better="lower" />
 <signal name="verified" label="已核对回复" />
 <signal name="markerRTT" label="计时起点误差上界（毫秒）" />
-<signal name="tail" label="最后放行到显示上界（毫秒）" better="lower" />
-<signal name="p95gap" label="文本更新间隔 P95（毫秒）" better="lower" />
-<signal name="updates" label="可见文本更新次数" />
+<signal name="tail" label="末次放行至正文 DOM 完整上界（毫秒）" better="lower" />
+<signal name="p95gap" label="正文 DOM 采样更新间隔 P95（毫秒）" better="lower" />
+<signal name="updates" label="采到的正文 DOM 更新次数" />
 <signal name="stableVisible" label="末字连续两帧可见" />
-<signal name="stableTail" label="最后放行至末字可见上界（毫秒）" better="lower" />
-<signal name="sendToStable" label="请求至末字可见（毫秒）" better="lower" />
+<signal name="stableTail" label="末次放行至末字连续两帧可见上界（毫秒）" better="lower" />
+<signal name="sendToStable" label="请求至末字连续两帧可见（毫秒）" better="lower" />
 <signal name="blocked" label="长任务超过 50 毫秒部分的总时长（毫秒）" better="lower" />
 <signal name="longTasks" label="主线程长任务数" better="lower" />
 <signal name="longest" label="最长任务（毫秒）" better="lower" />
-<signal name="sendToFirst" label="请求至首段显示（毫秒）" better="lower" />
+<signal name="sendToFirst" label="请求至首次采到正文 DOM（毫秒）" better="lower" />
 <signal name="pace" label="最小块间隔（毫秒）" />
 <signal name="remoteCpu" label="模拟远端服务 CPU（毫秒）" better="lower" />
 <signal name="localCpu" label="本地服务 CPU（毫秒）" better="lower" />
-<signal name="serverCompleted" label="请求至服务端标记完成（毫秒）" better="lower" />
+<signal name="serverCompleted" label="请求至服务端设置完成时间戳（毫秒）" better="lower" />
 <signal name="httpGets" label="HTTP GET 次数" />
 <signal name="socketGets" label="通过 WebSocket 发送的 GET 次数" />
 <signal name="peerGets" label="页面发往模拟远端的 API GET 次数" />
@@ -42,6 +42,6 @@
 <signal name="composerWait" label="页面导航到检测到输入框（毫秒）" better="lower" />
 <signal name="newSessionAgent" label="新会话首个请求至模拟代理预热暂停点（毫秒）" better="lower" />
 <view headline="verified">
-  <text>Linux 发布版对照。base 为 P4 原版，immediate 为仅合并已到达文本的整合版，paced 在首块之后加入 24 毫秒窗口。单轮验证 18 条，检查内容、存储、连接和可见性。仅作校验，不据此宣称稳定加速。</text>
+  <text>Linux 发布版对照。base 为 P4 原版，immediate 为仅合并已到达文本的整合版，paced 在首块之后加入 24 毫秒窗口。单轮校验 18 条。首段记录 DOM 采样。突发场景只放行一次，放行后耗时包含代理输出过程。服务端设置完成时间戳后才执行最终写入，存储正确性另查历史记录。</text>
   <table name="render" title="发布版配对实验" columns="index block shape label n size pace correct stableVisible sendToStable sendToFirst serverCompleted sendToLast stableTail tail startup emit markerRTT first last down up updates p95gap remoteCpu localCpu layoutMs scriptMs replacements longTasks blocked longest loadStart loadEnd peerGets httpGets socketGets activityGets historyGets readWindow composerWait newSessionAgent" last="18" />
 </view>
