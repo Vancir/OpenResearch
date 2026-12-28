@@ -147,6 +147,7 @@ export function normalizeCurrencyDollars(
   text: string,
   { predictMath = false }: NormalizationOptions = {},
 ): string {
+  if (!text.includes("$")) return text;
   const dollars = unescapedSingleDollarIndices(text);
   const escaped = new Set<number>();
   const protectedMath = new Set<number>();
@@ -215,6 +216,7 @@ export function normalizeCurrencyDollars(
     }
     index += length - 1;
   }
+  if (!standaloneTriples.size && !escaped.size) return text;
   let normalized = "";
   for (let index = 0; index < text.length; index += 1) {
     if (standaloneTriples.has(index)) {
@@ -303,6 +305,7 @@ export function normalizeMarkdownForRendering(
   options: NormalizationOptions = {},
 ): string {
   const source = separateTableTrailingProse(text);
+  if (!source.includes("$") && !source.includes("\\") && !source.includes("\uE200")) return source;
   let normalized = "";
   let proseStart = 0;
   let index = 0;
