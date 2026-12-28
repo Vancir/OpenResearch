@@ -9,7 +9,10 @@
 <signal name="writes" label="写入次数" />
 <signal name="logicalBytes" label="累计 JSONB 字节" />
 <signal name="finalBytes" label="最终 JSONB 字节" />
+<signal name="streamMs" label="分块写入 CPU（毫秒）" better="lower" />
+<signal name="finishMs" label="完成写入 CPU（毫秒）" better="lower" />
+<signal name="lookupUs" label="完成前每次查询 CPU（微秒）" better="lower" />
 <view headline="verified">
-  <text>合成回复写入内存 SQLite。Control 仅在内存中省略 prompt 部分索引以测量索引开销。累计字节包含完成时的写入，不代表磁盘流量。计时不含 JSONB 编码、应用渲染或网络传输。</text>
-  <table name="writesByCase" columns="shape chunks block position arm cpuMs wallMs writes logicalBytes finalBytes" title="同一回复的写入对照" last="64" />
+  <text>base 为原索引，live 将未完成的助手消息直接纳入索引，两侧均按原条件查找 prompt。带 Search 的两组启用全文搜索触发器。写入计时包含完成步骤，另测完成前的查询。所有样本均使用内存数据库和预编码 JSONB。</text>
+  <table name="writesByCase" columns="shape chunks block position arm cpuMs wallMs streamMs finishMs lookupUs writes logicalBytes finalBytes" title="同一回复的写入对照" last="64" />
 </view>

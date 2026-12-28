@@ -1,9 +1,9 @@
 {
   "plan": [{"phase":"measure","of":64,"unit":"samples"}],
   "brief": {
-    "question":"How much CPU do conflict handling and prompt index maintenance cost on growing JSONB replies?",
-    "healthy":"Four orders per shape. Each step checks the returned rows, unchanged completion, metadata retention, decoded message and integrity of an isolated in-memory database.",
-    "noise":"Input generation and integrity checks are outside timers. Control schemas are diagnostic only. Times include Python bindings. No disk IO or app latency is measured.",
-    "worth_a_flag":"SQLite error, failed correctness check, missing input digest or incomplete sample count."
+    "question":"Does including unfinished assistant rows in the partial prompt index save checkpoint CPU with the same prompt queries and full-text search triggers?",
+    "healthy":"Four orders per shape. Check edit and completion transitions, index selection, prompt and full-text search results, metadata, repeated completion and row integrity.",
+    "noise":"In-memory SQLite, single process. CPU excludes JSONB encoding and the separate live prompt probe. Trigram indexing at completion can dominate.",
+    "worth_a_flag":"SQLite error or warning, mismatched results or query plan, missing input digest or incomplete sample count."
   }
 }
