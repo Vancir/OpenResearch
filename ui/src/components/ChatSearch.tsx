@@ -66,9 +66,10 @@ export const ChatSearch = memo(({ projectId, sessionId, projects, assistantLabel
     useFlushSync: false,
   });
   useEffect(() => {
+    if (query === value.trim()) return;
     const timer = window.setTimeout(() => setQuery(value.trim()), 80);
     return () => window.clearTimeout(timer);
-  }, [value]);
+  }, [query, value]);
   useLayoutEffect(() => { setExpanded(true); field.current?.focus(); field.current?.select(); }, [focusRequest]);
   useLayoutEffect(() => { if (expanded) virtualizer.scrollToIndex(selected, { align: "auto" }); }, [expanded, selected, virtualizer]);
   useLayoutEffect(() => () => {
@@ -80,7 +81,11 @@ export const ChatSearch = memo(({ projectId, sessionId, projects, assistantLabel
   const queuedOpen = useRef(false);
   const settling = waiting || Boolean(query) && results.isPending;
   const open = (index: number) => {
-    if (settling) { queuedOpen.current = true; return; }
+    if (settling) {
+      queuedOpen.current = true;
+      setQuery(value.trim());
+      return;
+    }
     const hit = hits.at(index);
     if (!hit) return;
     setSelectedId(hit.messageId);
