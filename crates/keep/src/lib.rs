@@ -911,6 +911,8 @@ impl KeptStdout {
             skip: self.position,
             stdout: self,
             pending: Vec::new(),
+            start: 0,
+            scanned: 0,
         }
     }
 
@@ -959,6 +961,8 @@ impl AsyncRead for KeptStdout {
 pub struct KeptLines {
     stdout: KeptStdout,
     pending: Vec<u8>,
+    start: usize,
+    scanned: usize,
     pending_start: u64,
     skip: u64,
 }
@@ -980,48 +984,60 @@ impl KeptLines {
 
     pub async fn next_line(&mut self) -> io::Result<Option<(String, u64)>> {
         loop {
-            if self.pending_start < self.skip && !self.pending.is_empty() {
-                let dropped = ((self.skip - self.pending_start) as usize).min(self.pending.len());
-                if self.pending_start + dropped as u64 == self.skip
-                    && self.pending[dropped - 1] != b'\n'
+            let unread = &self.pending[self.start..];
+            if self.pending_start < self.skip && !unread.is_empty() {
+                let dropped = ((self.skip - self.pending_start) as usize).min(unread.len());
+                if self.pending_start + dropped as u64 == self.skip && unread[dropped - 1] != b'\n'
                 {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
                         format!("output offset {} is not at a line boundary", self.skip),
                     ));
                 }
-                self.pending.drain(..dropped);
+                self.start += dropped;
+                self.scanned = self.scanned.max(self.start);
                 self.pending_start += dropped as u64;
             }
             if self.pending_start >= self.skip {
-                if let Some(newline) = self.pending.iter().position(|byte| *byte == b'\n') {
-                    let mut line: Vec<u8> = self.pending.drain(..=newline).collect();
-                    self.pending_start += line.len() as u64;
-                    line.pop();
-                    if line.last() == Some(&b'\r') {
-                        line.pop();
-                    }
+                if let Some(index) = self.pending[self.scanned..]
+                    .iter()
+                    .position(|byte| *byte == b'\n')
+                {
+                    let end = self.scanned + index;
+                    let line = &self.pending[self.start..end];
+                    self.pending_start += (line.len() + 1) as u64;
+                    self.start = end + 1;
+                    self.scanned = self.start;
                     return Ok(Some((
-                        String::from_utf8_lossy(&line).into_owned(),
+                        String::from_utf8_lossy(line.strip_suffix(b"\r").unwrap_or(line))
+                            .into_owned(),
                         self.pending_start,
                     )));
                 }
+                self.scanned = self.pending.len();
             }
             match self.stdout.chunk().await {
                 Some((offset, bytes)) => {
-                    if self.pending.is_empty() {
+                    if self.start == self.pending.len() {
                         self.pending_start = offset;
+                        self.pending = bytes;
+                        self.scanned = 0;
+                    } else {
+                        self.pending.drain(..self.start);
+                        self.scanned -= self.start;
+                        self.pending.extend_from_slice(&bytes);
                     }
-                    self.pending.extend_from_slice(&bytes);
+                    self.start = 0;
                 }
-                None if self.pending.is_empty() || self.pending_start < self.skip => {
+                None if self.start == self.pending.len() || self.pending_start < self.skip => {
                     return Ok(None)
                 }
                 None => {
-                    let line = std::mem::take(&mut self.pending);
+                    let line = &self.pending[self.start..];
                     self.pending_start += line.len() as u64;
+                    self.start = self.pending.len();
                     return Ok(Some((
-                        String::from_utf8_lossy(&line).into_owned(),
+                        String::from_utf8_lossy(line).into_owned(),
                         self.pending_start,
                     )));
                 }
