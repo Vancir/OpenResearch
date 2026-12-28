@@ -3,15 +3,16 @@
 <signal name="shape" label="文本结构" />
 <signal name="label" label="构建" />
 <signal name="n" label="段数" />
-<signal name="size" label="每段字节" />
+<signal name="size" label="平均每段字节" />
 <signal name="first" label="首段显示（毫秒）" better="lower" />
 <signal name="last" label="末段显示（毫秒）" better="lower" />
 <signal name="startup" label="请求到首段释放（毫秒）" better="lower" />
 <signal name="sendToLast" label="请求到完整显示（毫秒）" better="lower" />
 <signal name="emit" label="输出耗时（毫秒）" />
 <signal name="correct" label="内容一致" />
-<signal name="down" label="模拟隧道下行字节" better="lower" />
-<signal name="up" label="模拟隧道上行字节" better="lower" />
+<signal name="layoutMs" label="排版（毫秒）" better="lower" />
+<signal name="scriptMs" label="脚本（毫秒）" better="lower" />
+<signal name="replacements" label="观测到的单段文本节点更换次数" better="lower" />
 <signal name="verified" label="已核对回复" />
 <signal name="markerRTT" label="计时起点误差上界（毫秒）" />
 <signal name="tail" label="末段释放到显示上界（毫秒）" better="lower" />
@@ -24,6 +25,6 @@
 <signal name="longTasks" label="主线程长任务数" better="lower" />
 <signal name="longest" label="最长任务（毫秒）" better="lower" />
 <view headline="verified">
-  <text>每种文本、每个版本 6 次，按文本结构配对。每次核对 DOM、存储及完成状态。末字在全文出现后 3 秒内未连续两帧位于视口且无遮挡，记为未见，耗时留空。无逐帧消息监听。</text>
-  <table name="render" title="同一后端的前端对照" columns="index block shape label n size stableVisible stableTail sendToStable sendToLast tail first p95gap updates longTasks blocked longest down up emit startup last markerRTT correct" last="60" />
+  <text>每种文本、每个版本 4 次，按文本结构配对。每次核对 DOM、存储及完成状态。末字在全文出现后 3 秒内未连续两帧位于视口且无遮挡，记为未见，耗时留空。无逐帧消息监听。</text>
+  <table name="render" title="同一后端的前端对照" columns="index block shape label n size stableVisible stableTail sendToStable sendToLast tail first p95gap updates longTasks blocked longest layoutMs scriptMs replacements emit startup last markerRTT correct" last="48" />
 </view>

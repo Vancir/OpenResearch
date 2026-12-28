@@ -1,12 +1,9 @@
 {
-  "plan": [
-    {"phase":"setup","of":1,"unit":"environments"},
-    {"phase":"measure","of":60,"unit":"replies"}
-  ],
-  "brief": {
-    "question": "Can a plain paragraph bypass Markdown parsing without losing content, formatting, scrolling or responsiveness?",
-    "healthy": "Six blocks of 10 visits. Each adjacent pair compares normalized and prose on identical input. Warm-up and reply are checked on each page.",
-    "noise": "48 KiB and 320 KiB differ in duration. Compare only identical shapes. The 1040 KiB boundary is measured separately.",
-    "worth_a_flag": "Wrong bundle, wrong text or format, incomplete history, page errors, socket fallback or stableVisible=0."
+  "plan":[{"phase":"setup","of":1,"unit":"environments"},{"phase":"measure","of":48,"unit":"replies"}],
+  "brief":{
+    "question":"Do auto-direction and text append improve final glyph visibility across fixed and word-boundary chunking?",
+    "healthy":"Four alternating blocks of six paired shapes in local Chromium. Same source digest for the three 320 x 1 KiB chunking patterns. Check completion, DOM and saved history.",
+    "noise":"Warm-up is outside the timer. Each long paragraph has at least 319 inter-chunk delays. Different builds deliberately use different bundle hashes.",
+    "worth_a_flag":"Agent timeouts, mismatched text, socket fallback, unstable last glyph or repeated node replacement in plain append replies."
   }
 }

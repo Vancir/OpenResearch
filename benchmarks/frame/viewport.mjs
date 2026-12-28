@@ -22,12 +22,17 @@ export function watchReply({count, length, prefix}) {
          || rect.left < Math.max(0, area.left) || rect.right > Math.min(innerWidth, area.right)) return false
     return p.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2))
   }
-  let first, previousCount = 0, previousLength = 0, prior = 0, consecutive = 0
+  marks.replacements = 0
+  let previousNode, first, previousCount = 0, previousLength = 0, prior = 0, consecutive = 0
   function tick() {
     if (!first?.isConnected) first = [...document.querySelectorAll('.chat-thread p')].findLast(node => node.textContent.startsWith(prefix))
     const root = first?.closest('.md')
     const total = root?.childElementCount
     const p = root?.lastElementChild
+    if (count === 1 && p?.firstChild) {
+      if (previousNode && previousNode !== p.firstChild) marks.replacements++
+      previousNode = p.firstChild
+    }
     const size = p?.textContent.length
     const at = performance.now() - marks.start
     if (size && (total !== previousCount || size !== previousLength)) {
@@ -41,7 +46,8 @@ export function watchReply({count, length, prefix}) {
     if (total === count && size === length && !marks.last) marks.last = at
     consecutive = total === count && size === length && inView(p) ? consecutive + 1 : 0
     if (consecutive === 2 || (marks.last && at - marks.last > 3000)) {
-      if (consecutive === 2) marks.stable = performance.now() - marks.start
+      const time = performance.now() - marks.start
+      if (consecutive === 2 && time - marks.last <= 3000) marks.stable = time
       record(observer.takeRecords())
       observer.disconnect()
       marks.finished = true
