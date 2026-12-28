@@ -1,0 +1,25 @@
+<signal name="verified" label="全部订阅验证通过的回复" />
+<signal name="index" label="序号" />
+<signal name="block" label="配对组" />
+<signal name="shape" label="场景" />
+<signal name="count" label="独立连接数" />
+<signal name="label" label="服务版本" />
+<signal name="load" label="每核一分钟负载" />
+<signal name="n" label="输出块" />
+<signal name="unique" label="正文原始字节" />
+<signal name="body" label="每连接收到的正文字节" />
+<signal name="wire" label="每连接收到的助手消息 JSON 字节" />
+<signal name="full" label="全文帧数" />
+<signal name="appends" label="增量帧数" />
+<signal name="amplification" label="正文放大倍数" better="lower" />
+<signal name="first" label="首个连接读到首段（毫秒）" />
+<signal name="foreground" label="首个连接完成（毫秒）" />
+<signal name="last" label="全部连接完成（毫秒）" />
+<signal name="serverCpu" label="服务进程 CPU（毫秒）" />
+<signal name="clientCpu" label="Node 接收端 CPU（毫秒）" />
+<signal name="rss" label="放行前服务进程 RSS（KiB）" />
+<signal name="peak" label="服务启动以来峰值 RSS（KiB）" />
+<view>
+  <text>Linux 发布版交替对照，每次重启测试服务。slow 仅延后第 4 个客户端的解码。放行至各连接还原文本并确认完成，计时包括模拟代理输出和接收端验证。CPU 不含子进程。没有浏览器绘制。</text>
+  <table name="fanout" title="多订阅成本" columns="index block label shape count n unique body wire full appends amplification first foreground last serverCpu clientCpu rss peak load" last="96" />
+</view>

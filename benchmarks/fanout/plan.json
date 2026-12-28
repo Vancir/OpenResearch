@@ -1,0 +1,9 @@
+{
+  "plan":[{"phase":"build","of":7},{"phase":"measure","of":96,"unit":"replies"}],
+  "brief":{
+    "question":"Do shared deltas and one negotiated large reply slot prevent repeated full frames for 3.25 and 6 MiB replies?",
+    "healthy":"One incremental offline Linux release build. Compiling, linking and packaging may be silent for several minutes. 48 adjacent pairs, restarting the fixture for each reply. Eight profiles including four independent sockets.",
+    "noise":"The baseline deliberately crosses its limit and may send over 200 MiB on each of four sockets for six. Slow delays one decoder by one second. Timings include Node validation.",
+    "worth_a_flag":"Missing build artifacts, wire or history mismatches, timeouts, lost connections, incomplete samples."
+  }
+}
