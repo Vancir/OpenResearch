@@ -3,7 +3,7 @@ use std::sync::Arc;
 use serde::Deserialize;
 use tokio::sync::OwnedMutexGuard;
 
-use crate::db::{assistant_prompt_candidates, StoredChatMessage};
+use crate::db::{latest_prompt_match, pending_prompt_candidates, StoredChatMessage};
 use crate::permissions::{Permissions, Posted};
 use crate::{stored_parts, stored_to_wire, Turns};
 use agents::contract::PermissionDecision;
@@ -30,19 +30,8 @@ impl Permissions<'_> {
         kind: &str,
     ) -> Result<Option<WirePrompt>> {
         let store = Store::open()?;
-        let messages = assistant_prompt_candidates(&store, session_id)?;
-        for stored in messages.iter().rev() {
-            for part in stored_to_wire(stored).parts.into_iter().rev() {
-                if part.kind == "prompt" {
-                    if let Some(prompt) = part.prompt {
-                        if !prompt.resolved && prompt.kind == kind {
-                            return Ok(Some(prompt));
-                        }
-                    }
-                }
-            }
-        }
-        Ok(None)
+        Ok(latest_open_card(&store, session_id, kind)?
+            .and_then(|(mut message, index)| message.parts[index].prompt.take()))
     }
 
     pub async fn upsert_open_card(
@@ -65,23 +54,11 @@ impl Permissions<'_> {
         let store = Store::open()?;
         let replaced = self.0.write_messages(&store, |messages| {
             if replace_open {
-                for stored in assistant_prompt_candidates(&store, session_id)?
-                    .iter()
-                    .rev()
+                if let Some((mut msg, index)) = latest_open_card(&store, session_id, &prompt.kind)?
                 {
-                    let mut msg = stored_to_wire(stored);
-                    let existing = msg
-                        .parts
-                        .iter_mut()
-                        .rev()
-                        .filter(|part| part.kind == "prompt")
-                        .filter_map(|part| part.prompt.as_mut())
-                        .find(|card| !card.resolved && card.kind == prompt.kind);
-                    if let Some(card) = existing {
-                        *card = prompt;
-                        messages.save(session_id, msg)?;
-                        return Ok(true);
-                    }
+                    msg.parts[index].prompt = Some(prompt);
+                    messages.save(session_id, msg)?;
+                    return Ok(true);
                 }
             }
 
@@ -193,24 +170,36 @@ pub(crate) struct ResumeCtx {
     pub native_session_id: Option<String>,
 }
 
+fn latest_open_card(
+    store: &Store,
+    session_id: &str,
+    kind: &str,
+) -> Result<Option<(WireMessage, usize)>> {
+    latest_prompt_match(store, session_id, |stored| {
+        let message = stored_to_wire(&stored);
+        let index = message.parts.iter().rposition(|part| {
+            part.kind == "prompt"
+                && part
+                    .prompt
+                    .as_ref()
+                    .is_some_and(|p| !p.resolved && p.kind == kind)
+        })?;
+        Some((message, index))
+    })
+}
+
 fn find_prompt(
     store: &Store,
     session_id: &str,
     prompt_id: &str,
 ) -> Result<Option<(String, WirePrompt)>> {
-    for msg in assistant_prompt_candidates(store, session_id)?
-        .into_iter()
-        .rev()
-    {
-        if let Some(prompt) = stored_parts(&msg)
+    latest_prompt_match(store, session_id, |msg| {
+        let prompt = stored_parts(&msg)
             .into_iter()
-            .find(|p| p.id == prompt_id)
-            .and_then(|p| p.prompt)
-        {
-            return Ok(Some((msg.id, prompt)));
-        }
-    }
-    Ok(None)
+            .find(|p| p.id == prompt_id)?
+            .prompt?;
+        Some((msg.id, prompt))
+    })
 }
 
 pub fn unresolved_prompt(session_id: &str, prompt_id: &str) -> Result<Option<WirePrompt>> {
@@ -236,7 +225,7 @@ pub fn first_unresolved_permission_in_parts(parts: &[WirePart]) -> Option<String
 
 pub fn first_unresolved_permission_id(session_id: &str) -> Result<Option<String>> {
     let store = Store::open()?;
-    for msg in assistant_prompt_candidates(&store, session_id)? {
+    for msg in pending_prompt_candidates(&store, session_id)? {
         let parts = stored_parts(&msg);
         if let Some(id) = first_unresolved_permission_in_parts(&parts) {
             return Ok(Some(id));
@@ -303,7 +292,7 @@ impl Permissions<'_> {
     pub fn resolve_stale_prompts(&self, session_id: &str) -> Result<()> {
         let store = Store::open()?;
         let held = |id: &str| self.0.pending_permissions.lock().unwrap().contains_key(id);
-        let stale: Vec<_> = assistant_prompt_candidates(&store, session_id)?
+        let stale: Vec<_> = pending_prompt_candidates(&store, session_id)?
             .into_iter()
             .filter(|msg| resolve_stale_prompts_in_parts(&mut stored_parts(msg), &held))
             .map(|msg| msg.id)

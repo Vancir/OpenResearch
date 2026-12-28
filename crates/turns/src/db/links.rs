@@ -198,12 +198,58 @@ pub(super) fn with_prompts(
     ))
 }
 
-pub(crate) fn assistant_prompt_candidates(
+pub(crate) fn latest_prompt_match<T>(
+    store: &Store,
+    session_id: &str,
+    mut pick: impl FnMut(super::StoredChatMessage) -> Option<T>,
+) -> Result<Option<T>> {
+    use schema::chat_messages as m;
+
+    store.conn().transaction(|conn| {
+        let mut keys = prompt_candidates(session_id)
+            .filter(m::role.eq("assistant"))
+            .select((m::created_at, store_sql::rowid(m::table)))
+            .load::<(i64, i64)>(conn)?;
+        keys.sort_unstable();
+        let mut batch = 1;
+        while !keys.is_empty() {
+            let start = keys.len().saturating_sub(batch);
+            let mut rows = m::table
+                .filter(store_sql::rowid(m::table).eq_any(keys.drain(start..).map(|(_, id)| id)))
+                .select((
+                    super::StoredChatMessage::as_select(),
+                    store_sql::rowid(m::table),
+                ))
+                .load::<(super::StoredChatMessage, i64)>(conn)?;
+            rows.sort_unstable_by_key(|(message, rowid)| (message.created_at, *rowid));
+            for (stored, _) in rows.into_iter().rev() {
+                if let Some(found) = pick(stored) {
+                    return Ok(Some(found));
+                }
+            }
+            batch = 16;
+        }
+        Ok(None)
+    })
+}
+
+pub(crate) fn pending_prompt_candidates(
     store: &Store,
     session_id: &str,
 ) -> Result<Vec<super::StoredChatMessage>> {
+    use diesel::sqlite::expression::dsl::{
+        json_array_length, json_array_length_with_path, json_extract_integer,
+    };
+    use schema::chat_messages::parts_json;
+
     let mut candidates = prompt_candidates(session_id)
         .filter(chat_messages::role.eq("assistant"))
+        .filter(
+            json_array_length(parts_json)
+                .ne(1)
+                .or(json_extract_integer(parts_json, "$[0].prompt.resolved").is_not(1))
+                .or(json_array_length_with_path(parts_json, "$[0].children").gt(0)),
+        )
         .select((
             super::StoredChatMessage::as_select(),
             store_sql::rowid(chat_messages::table),
