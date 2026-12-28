@@ -1,0 +1,24 @@
+{
+  "plan": [
+    {
+      "phase": "build",
+      "of": 7
+    },
+    {
+      "phase": "setup",
+      "of": 3,
+      "unit": "checks"
+    },
+    {
+      "phase": "measure",
+      "of": 734,
+      "unit": "frames"
+    }
+  ],
+  "brief": {
+    "question": "Does pooling the same logical capacity prevent repeated snapshots for interleaved chat messages?",
+    "healthy": "One offline release build, then nine profiles, each with matched subscriptions and alternating subscription order. Verify every frame twice and check history.",
+    "noise": "Compiling and linking can take minutes. Edge and pressure deliberately exceed capacity. Full snapshots above limits or on legacy subscriptions are valid.",
+    "worth_a_flag": "Unexpected body, missing completion, out-of-order session, timeout at a gate, socket resync or mismatched stored content."
+  }
+}
