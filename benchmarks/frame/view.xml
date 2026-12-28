@@ -1,3 +1,5 @@
+<signal name="down" label="模拟隧道下行字节" better="lower" />
+<signal name="up" label="模拟隧道上行字节" better="lower" />
 <signal name="index" label="序号" />
 <signal name="block" label="配对组" />
 <signal name="shape" label="文本结构" />
@@ -26,5 +28,5 @@
 <signal name="longest" label="最长任务（毫秒）" better="lower" />
 <view headline="verified">
   <text>每种文本、每个版本 4 次，按文本结构配对。每次核对 DOM、存储及完成状态。末字在全文出现后 3 秒内未连续两帧位于视口且无遮挡，记为未见，耗时留空。无逐帧消息监听。</text>
-  <table name="render" title="同一后端的前端对照" columns="index block shape label n size stableVisible stableTail sendToStable sendToLast tail first p95gap updates longTasks blocked longest layoutMs scriptMs replacements emit startup last markerRTT correct" last="48" />
+  <table name="render" title="原始版本与集成候选的模拟 SSH 对照" columns="index block shape label n size stableVisible stableTail sendToStable down up sendToLast tail first p95gap updates longTasks blocked longest layoutMs scriptMs replacements emit startup last markerRTT correct" last="24" />
 </view>

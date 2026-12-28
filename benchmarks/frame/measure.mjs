@@ -35,10 +35,19 @@ async function bounded(name,promise){
   clearTimeout(timer)
  }
 }
-async function sample(orx,projectId,index,{block,shape,label,n,size}){
+async function sample({orx,projectId,home,id,prefix},index,{block,shape,label,n,size}){
+ const traffic=()=>{
+  let up=0,down=0
+  for(const line of readFileSync(join(home,'tunnel-bytes'),'utf8').trim().split('\n')){
+   const [d,u]=line.split(' ').map(Number)
+   up+=u
+   down+=d
+  }
+  return {up,down}
+ }
  console.log('START',index,shape,label)
- const {session}=await orx.api('/api/chat/sessions',{projectId})
- const url='/api/chat/sessions/'+session.id
+ const {session}=await orx.api(prefix+'/api/chat/sessions',{projectId})
+ const url=prefix+'/api/chat/sessions/'+session.id
  const token='Probe '+String(index).padStart(3,'0')+' '+n+' '+size
  const gate=j=>token+' chunk '+j
  const {chunks,target,expected}=fixture(shape,n,size)
@@ -51,7 +60,7 @@ async function sample(orx,projectId,index,{block,shape,label,n,size}){
  page.setDefaultTimeout(45000)
 
  const errors=[]
- const pagePath='/projects/'+projectId+'/tasks/'+session.id
+ const pagePath='/projects/'+projectId+'/tasks/'+session.id+'?machine='+id
  const root=join(assets,label)
  const modules=new Set()
  const mime={js:'text/javascript',css:'text/css',html:'text/html',woff2:'font/woff2',svg:'image/svg+xml',png:'image/png'}
@@ -101,6 +110,7 @@ async function sample(orx,projectId,index,{block,shape,label,n,size}){
   await cdp.send('Performance.enable')
   const counters=async()=>Object.fromEntries((await cdp.send('Performance.getMetrics')).metrics.map(({name,value})=>[name,value]))
   const before=await counters()
+  const initial=traffic()
   const sendTime=await page.evaluate(()=>performance.now())
   await orx.api(url+'/message',{text:token})
   await bounded('first chunk',agent.reached(gate(0)))
@@ -116,7 +126,13 @@ async function sample(orx,projectId,index,{block,shape,label,n,size}){
   }
   const emit=performance.now()-t
 
-  await page.waitForFunction(()=>window.measure.finished,null,{timeout:120000})
+  console.log('RELEASED',index,n,emit)
+  const drain=setInterval(()=>console.log('DRAIN',index,traffic().down-initial.down,'bytes after',Math.round(performance.now()-t-emit),'ms'),30000)
+  try{
+   await page.waitForFunction(()=>window.measure.finished,null,{timeout:180000})
+  }finally{
+   clearInterval(drain)
+  }
   const after=await counters()
   const layoutMs=(after.LayoutDuration-before.LayoutDuration)*1000
   const scriptMs=(after.ScriptDuration-before.ScriptDuration)*1000
@@ -128,6 +144,9 @@ async function sample(orx,projectId,index,{block,shape,label,n,size}){
   assert(await page.evaluate(checkReply,expected),'final text or format')
   await delay(150)
   checkTransport()
+  const final=traffic()
+  const down=final.down-initial.down,up=final.up-initial.up
+  assert(down>0 && up>0)
   const {messages}=await orx.api(url+'/history')
   assert(messages.at(-1).completedAt!=null,'stored completion')
   assert.equal(messages.at(-1).parts.map(p=>p.text??'').join('')===full,true,'stored reply')
@@ -135,7 +154,7 @@ async function sample(orx,projectId,index,{block,shape,label,n,size}){
   const sendToLast=startup+marks.last
   const gaps=marks.gaps.sort((a,b)=>a-b)
   const tail=marks.last-emit
-  const timing={block,shape,label,index,n,size,first:marks.first,last:marks.last,startup,sendToLast,layoutMs,scriptMs,replacements:marks.replacements,emit,tail,markerRTT,updates:gaps.length+1,correct:1}
+  const timing={block,shape,label,index,n,size,first:marks.first,last:marks.last,startup,sendToLast,down,up,layoutMs,scriptMs,replacements:marks.replacements,emit,tail,markerRTT,updates:gaps.length+1,correct:1}
   if(gaps.length)timing.p95gap=gaps[Math.ceil(gaps.length*.95)-1]
 
   const {stable,longTasks,blocked,longest}=marks
@@ -153,23 +172,38 @@ async function sample(orx,projectId,index,{block,shape,label,n,size}){
   await new Promise(resolve=>files.close(resolve))
  }
 }
+const servers=[]
+const environments=new Map()
 try{
-
- const orx=await startOrx({agent,outside,binary:bin('candidate'),env:{ORX_TEST_SPEEDUP:'1'}})
- try {
+ for(const label of ['base','append']){
+  const binary=bin(label==='base'?'base':'candidate')
+  console.log('SETUP',label)
+  const orx=await startOrx({agent,outside,binary,env:{ORX_TEST_SPEEDUP:'1'}})
+  servers.push(orx)
   await orx.onboard()
-  const project=await orx.createProject('words')
-  report({phase:'setup',step:1,of:1,unit:'environments'})
-  report({phase:'measure',step:0,of:samples.length,unit:'replies'})
-  for(const [index,visit] of samples.entries()){
-   await sample(orx,project.id,index,visit)
-  }
- } finally {await orx.close()}
+  const host='integrated-'+label,home=orx.addRemote(host,{binary})
+  const peer=await orx.connect(host)
+  await peer.wait('connected')
+  const prefix='/_orx/workspaces/'+peer.id
+  await orx.onboard(prefix)
+  const {project}=await orx.api(prefix+'/api/projects',{name:'P4',path:join(home,'projects','p4'),createFolder:true,requireNewFolder:true,initializeGit:true})
+  environments.set(label,{orx,projectId:project.id,home,id:peer.id,prefix})
+  report({phase:'setup',step:servers.length,of:2,unit:'environments'})
+ }
+ report({phase:'measure',step:0,of:samples.length,unit:'replies'})
+ for(const [index,visit] of samples.entries()){
+  await sample(environments.get(visit.label),index,visit)
+ }
  assert.deepEqual(agent.finish(),[])
  assert.equal(verified,samples.length)
 }finally{
- clearTimeout(watch)
- await browser.close()
- await outside.close()
- await agent.close()
+ console.log('CLOSING',servers.length,'environments')
+ try{
+  await Promise.all(servers.map(server=>server.close()))
+ }finally{
+  clearTimeout(watch)
+  await browser.close()
+  await outside.close()
+  await agent.close()
+ }
 }
