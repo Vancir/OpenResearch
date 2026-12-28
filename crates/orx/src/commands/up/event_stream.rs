@@ -4,26 +4,47 @@ use system::clock::paced;
 
 pub(super) const KEEP_ALIVE: Duration = Duration::from_secs(15);
 
-pub(super) async fn events(State(state): State<Server>) -> Response {
+pub(super) async fn events(State(state): State<Server>, headers: HeaderMap) -> Response {
     let Ok(client) = state.runs.event_client() else {
         return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    let stream =
-        futures::stream::unfold((subscribe(&state), client), |(mut rx, client)| async move {
-            loop {
-                let event = rx.recv().await?;
-                if let Some(TaggedEvent { event, data }) = tagged(&event) {
-                    let event = Event::default().event(event).data(data.get());
-                    return Some((Ok::<_, Infallible>(event), (rx, client)));
-                }
-            }
-        });
+    let prefixes = headers
+        .get(remote::events::relay::PREFIXES_HEADER)
+        .is_some_and(|value| value == "1");
+    let stream = futures::stream::unfold(
+        (subscribe(&state, prefixes), client),
+        |(mut rx, client)| async move {
+            let TaggedEvent { event, data } = rx.recv().await?;
+            let event = Event::default().event(event).data(data.get());
+            Some((Ok::<_, Infallible>(event), (rx, client)))
+        },
+    );
     Sse::new(stream)
         .keep_alive(KeepAlive::new().interval(paced(KEEP_ALIVE)))
         .into_response()
 }
 
-pub(super) fn subscribe(state: &Server) -> mpsc::Receiver<Arc<UiEvent>> {
+pub(super) struct Subscription {
+    rx: mpsc::Receiver<Arc<UiEvent>>,
+    prefixes: Option<Vec<Prefix>>,
+}
+
+impl Subscription {
+    pub(super) async fn recv(&mut self) -> Option<TaggedEvent> {
+        loop {
+            let event = self.rx.recv().await?;
+            let encoded = match &mut self.prefixes {
+                Some(recent) => incremental(&event, recent),
+                None => tagged(&event),
+            };
+            if encoded.is_some() {
+                return encoded;
+            }
+        }
+    }
+}
+
+pub(super) fn subscribe(state: &Server, prefixes: bool) -> Subscription {
     let (tx, rx) = mpsc::channel(16);
     // Subscribed before the snapshot, so no run change between them is lost.
     let engine = state.runs.runs.clone();
@@ -31,7 +52,10 @@ pub(super) fn subscribe(state: &Server) -> mpsc::Receiver<Arc<UiEvent>> {
     let chat = state.events.subscribe();
     tokio::spawn(forward_chat_events(chat, tx.clone()));
     tokio::spawn(event_loop(tx, engine, runs));
-    rx
+    Subscription {
+        rx,
+        prefixes: prefixes.then(Vec::new),
+    }
 }
 
 async fn forward_chat_events(
@@ -195,7 +219,76 @@ pub(super) struct TaggedEvent {
     pub(super) data: Box<RawValue>,
 }
 
-pub(super) fn tagged(event: &UiEvent) -> Option<TaggedEvent> {
+struct Prefix {
+    session: String,
+    message: String,
+    part: String,
+    text: String,
+}
+
+fn incremental(event: &UiEvent, recent: &mut Vec<Prefix>) -> Option<TaggedEvent> {
+    let UiEvent::ChatMessage {
+        session_id,
+        message,
+    } = event
+    else {
+        if matches!(event, UiEvent::ResyncRequired {}) {
+            recent.clear();
+        }
+        return tagged(event);
+    };
+    let prior = recent
+        .iter()
+        .position(|p| p.session == *session_id)
+        .map(|index| recent.remove(index));
+    let [part] = message.parts.as_slice() else {
+        return tagged(event);
+    };
+    let Some(text) = part
+        .text
+        .as_deref()
+        .filter(|_| message.role == "assistant" && part.kind == "text")
+    else {
+        return tagged(event);
+    };
+    const BUDGET: usize = 1024 * 1024;
+    if text.len() > BUDGET {
+        return tagged(event);
+    }
+    let (tagged, full) = match prior
+        .filter(|p| p.message == message.id && p.part == part.id && text.starts_with(&p.text))
+    {
+        Some(p) => {
+            let mut delta = message.clone();
+            let full = delta.parts[0]
+                .text
+                .replace(text[p.text.len()..].to_owned())?;
+            let mut tagged = tagged(&UiEvent::ChatMessage {
+                session_id: session_id.clone(),
+                message: delta,
+            })?;
+            tagged.event = "chat.message.append".into();
+            (tagged, full)
+        }
+        None => (tagged(event)?, text.to_owned()),
+    };
+    if message.completed_at.is_none() {
+        while recent.len() >= 8
+            || recent.iter().map(|p| p.text.len()).sum::<usize>() + full.len() > BUDGET
+        {
+            recent.remove(0);
+        }
+        recent.push(Prefix {
+            session: session_id.clone(),
+            message: message.id.clone(),
+            part: part.id.clone(),
+            text: full,
+        });
+    }
+    Some(tagged)
+}
+
+fn tagged(event: &UiEvent) -> Option<TaggedEvent> {
     match serde_json::to_string(event).and_then(|event| serde_json::from_str(&event)) {
         Ok(tagged) => Some(tagged),
         Err(error) => {

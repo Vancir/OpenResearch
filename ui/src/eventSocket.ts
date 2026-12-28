@@ -169,7 +169,7 @@ function connect() {
       return;
     }
 
-    if (frame.type === "event" && (startup?.id === frame.id || subscriptions.get(frame.id)?.machine === "local")) {
+    if (frame.type === "event" && (startup?.id === frame.id || subscriptions.has(frame.id))) {
       if (frame.event === "resync.required") prefixes.delete(frame.id);
       if (frame.event === "chat.message" || frame.event === "chat.message.append") {
         if (!restoreMessage(frame)) {
@@ -202,6 +202,7 @@ function connect() {
         feed.onOpen();
         break;
       case "down":
+        prefixes.delete(frame.id);
         feed.onError();
         break;
       case "event":
@@ -250,7 +251,7 @@ function subscribe(feed: EventFeed) {
     if (subscriptions.delete(id)) send({ type: "unsubscribe", id });
   });
   if (!pending) {
-    send({ type: "subscribe", id, machine: feed.machine, prefixes: feed.machine === "local" });
+    send({ type: "subscribe", id, machine: feed.machine, prefixes: true });
     return;
   }
   startup = undefined;

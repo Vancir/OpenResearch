@@ -274,6 +274,46 @@ test('local text appends survive reload and plain subscribers still receive full
   }
 })
 
+test('remote text appends reach the workspace and gateway while plain subscribers receive full text', async ({ context, page, agent, launchOrx }) => {
+  test.setTimeout(120_000)
+  const orx = await launchOrx()
+  await orx.onboard()
+  const [remote] = await connect(orx, ['gpu-prefix'])
+  const chat = await startChat(orx, remote!, 'Remote text')
+  const route = `/projects/${chat.projectId}/tasks/${chat.id}`
+  const { window } = await openWindow(context, `${orx.url}${route}?machine=${remote!.id}`, [thisComputer(orx), remote!], page)
+  const gateway = await context.newPage()
+  const other = watchWindow(gateway)
+  await gateway.goto(remote!.gatewayUrl + route)
+  await expect.poll(() => other.states('local')).toContain('ready')
+  const plain = await openRawSocket(orx.url)
+  try {
+    plain.send({ type: 'subscribe', id: 1, machine: remote!.id })
+    await expect.poll(() => plain.states(1)).toContain('ready')
+    const start = '第一段 🌱'
+    const more = ' 和第二段'
+    const end = ' 到最后。'
+    agent.script('Send remote text.', [{ say: start }, { say: more }, { hold: 'remote-text' }, { say: end }])
+    await orx.api(`${chat.url}/message`, { text: 'Send remote text.' })
+    await agent.reached('remote-text')
+    for (const [tab, feed, id] of [[page, window, remote!.id], [gateway, other, 'local']] as const) {
+      await expect(tab.getByText(start + more, { exact: true })).toBeVisible()
+      expect(feed.frames(id).some((f) => f.type === 'event' && f.event === 'chat.message.append' && JSON.stringify(f.data).includes(more) && !JSON.stringify(f.data).includes(start))).toBe(true)
+    }
+    await page.reload()
+    await expect(page.getByText(start + more, { exact: true })).toBeVisible()
+    await expect.poll(() => window.states(remote!.id).filter((state) => state === 'ready').length).toBeGreaterThanOrEqual(2)
+    agent.release('remote-text')
+    const full = start + more + end
+    for (const tab of [page, gateway]) await expect(tab.getByText(full, { exact: true })).toBeVisible()
+    await expect.poll(() => plain.received.some((f) => f.type === 'event' && f.event === 'chat.message' && JSON.stringify(f.data).includes(full))).toBe(true)
+    expect(plain.received.some((f) => f.type === 'event' && f.event === 'chat.message.append')).toBe(false)
+  } finally {
+    plain.close()
+    await gateway.close()
+  }
+})
+
 test('local text prefixes survive interleaved replies in other chats', async ({ page, project, orx, agent }) => {
   const browser = watchWindow(page)
   const { session } = await orx.api<{ session: { id: string } }>('/api/chat/sessions', { projectId: project.id })

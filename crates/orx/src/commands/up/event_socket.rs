@@ -54,7 +54,7 @@ pub(super) async fn events(State(state): State<Server>, ws: WebSocketUpgrade) ->
                     Ok(session) => tokio::select! {
                         biased;
                         () = session.closed() => frames.send(ServerFrame::Down { id }).await,
-                        relayed = relay(session.clone(), id, frames.clone()) => relayed,
+                        relayed = relay(session.clone(), id, prefixes, frames.clone()) => relayed,
                     },
                     Err(error) => {
                         eprintln!("orx up: no events from machine {machine}: {error}");
@@ -78,11 +78,11 @@ pub(crate) fn gateway_events(
         ws,
         closed,
         None,
-        move |id, machine, _, frames| {
+        move |id, machine, prefixes, frames| {
             let session = session.clone();
             tokio::spawn(async move {
                 if machine == LOCAL {
-                    relay(session, id, frames).await
+                    relay(session, id, prefixes, frames).await
                 } else {
                     frames.send(ServerFrame::Down { id }).await
                 }
@@ -280,88 +280,11 @@ async fn answer(
     frames.send(ServerFrame::Content { id, content }).await
 }
 
-struct Prefix {
-    session: String,
-    message: String,
-    part: String,
-    text: String,
-}
-
-fn incremental(event: &UiEvent, recent: &mut Vec<Prefix>) -> Option<TaggedEvent> {
-    let UiEvent::ChatMessage {
-        session_id,
-        message,
-    } = event
-    else {
-        if matches!(event, UiEvent::ResyncRequired {}) {
-            recent.clear();
-        }
-        return event_stream::tagged(event);
-    };
-    let prior = recent
-        .iter()
-        .position(|p| p.session == *session_id)
-        .map(|index| recent.remove(index));
-    let [part] = message.parts.as_slice() else {
-        return event_stream::tagged(event);
-    };
-    let Some(text) = part
-        .text
-        .as_deref()
-        .filter(|_| message.role == "assistant" && part.kind == "text")
-    else {
-        return event_stream::tagged(event);
-    };
-    const BUDGET: usize = 1024 * 1024;
-    if text.len() > BUDGET {
-        return event_stream::tagged(event);
-    }
-    let (tagged, full) = match prior
-        .filter(|p| p.message == message.id && p.part == part.id && text.starts_with(&p.text))
-    {
-        Some(p) => {
-            let mut delta = message.clone();
-            let full = delta.parts[0]
-                .text
-                .replace(text[p.text.len()..].to_owned())?;
-            let mut tagged = event_stream::tagged(&UiEvent::ChatMessage {
-                session_id: session_id.clone(),
-                message: delta,
-            })?;
-            tagged.event = "chat.message.append".into();
-            (tagged, full)
-        }
-        None => (event_stream::tagged(event)?, text.to_owned()),
-    };
-    if message.completed_at.is_none() {
-        while recent.len() >= 8
-            || recent.iter().map(|p| p.text.len()).sum::<usize>() + full.len() > BUDGET
-        {
-            recent.remove(0);
-        }
-        recent.push(Prefix {
-            session: session_id.clone(),
-            message: message.id.clone(),
-            part: part.id.clone(),
-            text: full,
-        });
-    }
-    Some(tagged)
-}
-
 async fn local(state: Server, id: u64, prefixes: bool, frames: Frames) -> Relayed {
-    let mut recent = Vec::new();
-    let mut events = event_stream::subscribe(&state);
+    let mut events = event_stream::subscribe(&state, prefixes);
     frames.send(ServerFrame::Ready { id }).await?;
-    while let Some(event) = events.recv().await {
-        let tagged = if prefixes {
-            incremental(&event, &mut recent)
-        } else {
-            event_stream::tagged(&event)
-        };
-        if let Some(TaggedEvent { event, data }) = tagged {
-            frames.send(ServerFrame::Event { id, event, data }).await?;
-        }
+    while let Some(TaggedEvent { event, data }) = events.recv().await {
+        frames.send(ServerFrame::Event { id, event, data }).await?;
     }
     Ok(())
 }
