@@ -77,9 +77,19 @@ function readShape() {
   changes.emit('shape')
 }
 
+let downstream = 0
+let upstreamBytes = 0
+setInterval(() => {
+  if (!downstream && !upstreamBytes) return
+  appendFileSync(file('tunnel-bytes'), `${downstream} ${upstreamBytes}\n`)
+  downstream = upstreamBytes = 0
+}, 50).unref()
+
 const shapeTraffic = (direction: 'requests' | 'responses', client: Socket) => async function* (source: AsyncIterable<Buffer>, { signal }: { signal?: AbortSignal } = {}) {
   const frozen = () => shape.frozen === true || shape.frozen === direction
   for await (const chunk of source) {
+    if (direction === 'responses') downstream += chunk.length
+    else upstreamBytes += chunk.length
     if (direction === 'requests') {
       readShape()
       const count = (marks: string) => {

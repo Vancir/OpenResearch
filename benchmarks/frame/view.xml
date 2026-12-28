@@ -1,0 +1,52 @@
+<signal name="loadStart" label="开始时每核一分钟负载" />
+<signal name="down" label="模拟隧道下行字节" better="lower" />
+<signal name="up" label="模拟隧道上行字节" better="lower" />
+<signal name="block" label="配对组" />
+<signal name="shape" label="文本结构" />
+<signal name="label" label="构建" />
+<signal name="startup" label="请求至放行前的浏览器标记（毫秒）" better="lower" />
+<signal name="sendToLast" label="请求至正文 DOM 完整（毫秒）" better="lower" />
+<signal name="correct" label="内容一致" />
+<signal name="layoutMs" label="排版（毫秒）" better="lower" />
+<signal name="scriptMs" label="脚本（毫秒）" better="lower" />
+<signal name="replacements" label="观测到的单段文本节点更换次数" better="lower" />
+<signal name="verified" label="已核对回复" />
+<signal name="markerRTT" label="计时起点误差上界（毫秒）" />
+<signal name="p95gap" label="正文 DOM 采样更新间隔 P95（毫秒）" better="lower" />
+<signal name="updates" label="采到的正文 DOM 更新次数" />
+<signal name="stableVisible" label="末字连续两帧可见" />
+<signal name="sendToStable" label="请求至末字连续两帧可见（毫秒）" better="lower" />
+<signal name="blocked" label="长任务超过 50 毫秒部分的总时长（毫秒）" better="lower" />
+<signal name="longTasks" label="主线程长任务数" better="lower" />
+<signal name="longest" label="最长任务（毫秒）" better="lower" />
+<signal name="sendToFirst" label="请求至首次采到正文 DOM（毫秒）" better="lower" />
+<signal name="remoteCpu" label="模拟远端服务 CPU（毫秒）" better="lower" />
+<signal name="localCpu" label="本地服务 CPU（毫秒）" better="lower" />
+<signal name="serverCompleted" label="请求至服务端设置完成时间戳（毫秒）" better="lower" />
+<signal name="peerGets" label="页面发往模拟远端的 API GET 次数" />
+<signal name="activityGets" label="其中项目活动查询次数" />
+<signal name="historyGets" label="其中当前会话历史查询次数" />
+<signal name="firstQueued" label="放行前标记返回至首块入队（毫秒）" />
+<signal name="lastQueued" label="放行前标记返回至末块入队（毫秒）" />
+<signal name="outputSpan" label="代理首末块入队间隔（毫秒）" />
+<signal name="afterOutputLower" label="末块入队到稳定可见下界（毫秒）" better="lower" />
+<signal name="afterOutputUpper" label="末块入队到稳定可见上界（毫秒）" better="lower" />
+<signal name="historyConfirmed" label="请求至完成历史读回（含观察窗口，毫秒）" />
+<signal name="writeCalls" label="远端进程写调用次数" />
+<signal name="writeBytes" label="远端进程内核记账写入字节" />
+<signal name="writeChars" label="远端进程写调用字节（含管道等）" />
+<signal name="visible" label="稳定可见回复数" />
+<signal name="toFirstUpper" label="首块入队到正文首次采样上界（毫秒）" better="lower" />
+<signal name="toLastUpper" label="末块入队到完整正文上界（毫秒）" better="lower" />
+<signal name="finalFrames" label="完整正文到稳定可见（毫秒）" better="lower" />
+<signal name="sendToSocket" label="请求至首次正文消息回调（毫秒）" />
+<signal name="sendToCommit" label="请求至首次观测到正文 DOM 变更（毫秒）" />
+<signal name="sendToSeen" label="请求至视口首次命中正文字形（毫秒）" />
+<signal name="socketToCommit" label="正文回调至 DOM 变更（毫秒）" />
+<signal name="commitToSeen" label="DOM 变更至视口命中（毫秒）" />
+<signal name="initialChars" label="首次正文 UTF-16 单元数" />
+<signal name="finalScriptMs" label="请求至完成校验的浏览器脚本时间（毫秒）" better="lower" />
+<view headline="visible">
+  <text>固定立即合并服务。两份相同的原界面对照与保留解析缓存的界面，每个场景六种顺序各一次。首段按视口字形命中计算，末字须连续两帧可见。若对照自身波动接近候选收益，结果记为不确定。</text>
+  <table name="render" title="发布版配对实验" columns="block shape label correct sendToSocket sendToCommit sendToSeen socketToCommit commitToSeen initialChars stableVisible sendToStable sendToFirst toFirstUpper toLastUpper finalFrames serverCompleted sendToLast afterOutputLower afterOutputUpper outputSpan firstQueued lastQueued historyConfirmed writeCalls writeBytes writeChars startup markerRTT down up updates p95gap remoteCpu localCpu layoutMs scriptMs finalScriptMs replacements longTasks blocked longest loadStart peerGets activityGets historyGets" last="72" />
+</view>

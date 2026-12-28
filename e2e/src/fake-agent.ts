@@ -88,9 +88,18 @@ async function prompt(request: Message) {
   const running: Turn = { request, abort, replying: true }
   turn = running
   try {
-    for (const step of await script(text)) {
-      if ('say' in step) update(sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: step.say } })
-      else if ('think' in step) update(sessionId, { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: step.think } })
+    const steps = await script(text)
+    const gate = steps[0] && 'hold' in steps[0] && steps[0].hold.match(/^Probe (\d+) \d+ \d+ chunk 0$/)
+    let first, last, chunks = 0
+    for (const step of steps) {
+      if ('say' in step) {
+        update(sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: step.say } })
+        if (gate) {
+          last = process.hrtime.bigint()
+          first ??= last
+          chunks++
+        }
+      } else if ('think' in step) update(sessionId, { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: step.think } })
       else if ('hold' in step) {
         running.onCancel = step.onCancel
         const finished = Promise.withResolvers<void>()
@@ -139,6 +148,7 @@ async function prompt(request: Message) {
       else if ('exit' in step) process.exit(step.exit)
     }
     send({ id: running.request.id, result: { stopReason: 'end_turn' } })
+    if (gate && log) appendFileSync(log, `OUTPUT ${gate[1]} ${chunks} ${first} ${last}\n`)
   } catch (error) {
     if (!abort.signal.aborted) throw error
     send({ id: running.request.id, result: { stopReason: 'cancelled' } })

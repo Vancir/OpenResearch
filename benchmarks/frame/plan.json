@@ -1,0 +1,25 @@
+{
+  "plan": [
+    {
+      "phase": "verify",
+      "of": 6,
+      "unit": "checks"
+    },
+    {
+      "phase": "setup",
+      "of": 7,
+      "unit": "checks"
+    },
+    {
+      "phase": "measure",
+      "of": 72,
+      "unit": "replies"
+    }
+  ],
+  "brief": {
+    "question": "Does retaining Markdown parsing state reduce CPU and stable completion time without late text or visible regressions?",
+    "healthy": "One immediate service. Two identical integrated controls and the candidate use all six orders per shape. All 72 samples must match text, formatting, history, connection and visibility. Compare script time and completion to both controls. Require 5% or less short reply regression.",
+    "noise": "Treat changes on the scale of the two identical controls as inconclusive. Initial callback and visibility probes apply to all arms.",
+    "worth_a_flag": "A missing visible reply, failed subscription or content mismatch, hash failure, timeout or panic."
+  }
+}
