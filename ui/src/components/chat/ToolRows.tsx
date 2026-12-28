@@ -665,11 +665,16 @@ export function knownRunIds(activity: ToolActivity, runExperimentName?: (runId: 
   return (activity.runIds ?? []).filter((runId) => !runExperimentName || Boolean(runExperimentName(runId)));
 }
 
+function addPart<K>(groups: Map<K, ChatPart[]>, key: K, part: ChatPart) {
+  const group = groups.get(key);
+  if (group) group.push(part);
+  else groups.set(key, [part]);
+}
+
 function reportTitle(parts: ChatPart[], path: string): { title: string; lines: number | null } {
-  for (const part of [...parts].reverse()) {
-    const input = part.state?.input ?? {};
-    const content = typeof input.content === "string" ? input.content : null;
-    if (!content || !toolActivity(part).files?.some((file) => file.path === path)) continue;
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const content = parts[i].state?.input?.content;
+    if (typeof content !== "string" || !content) continue;
     const heading = /^#\s+(.+)$/m.exec(content)?.[1]?.trim();
     const shortened = content.includes("\n… [output truncated]");
     return { title: heading || baseName(path), lines: shortened ? null : content.replace(/\n$/, "").split("\n").length };
@@ -686,7 +691,7 @@ export function ResearchToolRun({ parts, pendingTail, discovered, ...props }: To
   const facets = new Map<ToolFacet, ChatPart[]>();
   for (const part of parts) {
     const facet = toolFacet(part, toolActivity(part));
-    facets.set(facet, [...(facets.get(facet) ?? []), part]);
+    addPart(facets, facet, part);
   }
   const ordered = [...facets].sort(([, a], [, b]) =>
     Number(a.some((part) => part.id === pendingId)) - Number(b.some((part) => part.id === pendingId)));
@@ -701,7 +706,6 @@ export function ResearchToolRun({ parts, pendingTail, discovered, ...props }: To
   );
 
   return ordered.map(([facet, facetParts]) => {
-    const activities = facetParts.map(toolActivity);
     switch (facet) {
       case "literature": {
         const shelf = new Map<string, ShelfPaper>();
@@ -732,7 +736,7 @@ export function ResearchToolRun({ parts, pendingTail, discovered, ...props }: To
         const rows: ChatPart[] = [];
         for (const part of facetParts) {
           const runIds = part.state?.status === "error" || toolActivity(part).more ? [] : knownRunIds(toolActivity(part), props.runExperimentName);
-          for (const runId of runIds) cards.set(runId, [...(cards.get(runId) ?? []), part]);
+          for (const runId of runIds) addPart(cards, runId, part);
           if (runIds.length === 0) rows.push(part);
         }
         const runCards = [...cards].map(([runId, runParts]) => {
@@ -758,7 +762,7 @@ export function ResearchToolRun({ parts, pendingTail, discovered, ...props }: To
               summary: rows.every((part) => toolActivity(part).kind === "log") ? m.activity_reviewed_run_logs() : m.activity_checked_experiments(),
             })}
             {runCards.map((card) => {
-              if (stacked.includes(card)) {
+              if (card.read && stacked.length > 0) {
                 return card === stacked[0] && (
                   <RunCardStack
                     key={`stack-${facetParts[0].id}`}
@@ -791,40 +795,47 @@ export function ResearchToolRun({ parts, pendingTail, discovered, ...props }: To
         return group(facetParts, { quiet: true, summary: m.activity_checked_experiments() });
       case "guides": {
         const count = fmtNumber(facetParts.length);
-        const summary = activities.every((activity) => activity.guide)
+        const summary = facetParts.every((part) => toolActivity(part).guide)
           ? pluralMessage(facetParts.length, m.activity_loaded_research_guides_one, m.activity_loaded_research_guides_other)({ count })
           : pluralMessage(facetParts.length, m.activity_loaded_skills_one, m.activity_loaded_skills_other)({ count });
         return group(facetParts, { quiet: true, summary });
       }
       case "reports": {
         const reports = new Set<string>();
+        const byPath = new Map<string, ChatPart[]>();
         const rows: ChatPart[] = [];
         for (const part of facetParts) {
           const activity = toolActivity(part);
           const paths = reportPaths(activity);
           const completed = part.state?.status === "completed";
-          if (completed) for (const path of paths) reports.add(path);
+          for (const path of new Set(paths)) {
+            addPart(byPath, path, part);
+            if (completed) reports.add(path);
+          }
           if (!completed || paths.length < (activity.files?.length ?? 0) || activity.more) rows.push(part);
         }
         return (
           <Fragment key={`reports-${facetParts[0].id}`}>
             {rows.length > 0 && group(rows)}
-            {[...reports].map((path) => (
-              <ReportCard
-                key={path}
-                path={path}
-                {...reportTitle(facetParts, path)}
-                partIds={facetParts.filter((part) => toolActivity(part).files?.some((file) => file.path === path)).map((part) => part.id)}
-                onOpen={props.onOpenFile && ((target, intent) => props.onOpenFile?.(target, undefined, undefined, undefined, intent))}
-              />
-            ))}
+            {[...reports].map((path) => {
+              const edits = byPath.get(path)!;
+              return (
+                <ReportCard
+                  key={path}
+                  path={path}
+                  {...reportTitle(edits, path)}
+                  partIds={edits.map((part) => part.id)}
+                  onOpen={props.onOpenFile && ((target, intent) => props.onOpenFile?.(target, undefined, undefined, undefined, intent))}
+                />
+              );
+            })}
           </Fragment>
         );
       }
       case "code":
-        return group(facetParts, { quiet: true, summary: codeSummary(activities) });
+        return group(facetParts, { quiet: true, summary: codeSummary(facetParts.map(toolActivity)) });
       case "other":
-        return group(facetParts, mixedSummary(activities));
+        return group(facetParts, mixedSummary(facetParts.map(toolActivity)));
     }
   });
 }
