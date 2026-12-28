@@ -16,17 +16,17 @@ INDEX = SCHEMA[SCHEMA.index("CREATE INDEX idx_chat_messages_prompts"):SCHEMA.ind
 FIELDS = ("completed_at", "result_native_session_id", "result_native_message_id", "native_harness")
 INSERT = """INSERT INTO chat_messages(id, session_id, role, created_at, parent_id,
     parts_json, completed_at, result_native_session_id, result_native_message_id, native_harness)
-    VALUES('m','s','assistant',1,'parent',?1,?2,?3,?4,?5)"""
+    VALUES('m','s','assistant',1,'parent',:parts_json,:completed_at,:result_native_session_id,:result_native_message_id,:native_harness)"""
 RETURNING = " RETURNING session_id,role,created_at,completed_at,parent_id,length(parts_json)"
 
 
 def statement(direct):
     header = "UPDATE chat_messages SET " if direct else INSERT + " ON CONFLICT(id) DO UPDATE SET "
-    body = "?1" if direct else "excluded.parts_json"
+    body = ":parts_json" if direct else "excluded.parts_json"
     values = ["parts_json=" + body]
     changed = ["parts_json<>" + body]
-    for i, name in enumerate(FIELDS, 2):
-        source = f"?{i}" if direct else "excluded." + name
+    for name in FIELDS:
+        source = ":" + name if direct else "excluded." + name
         merged = f"coalesce({source},{name})"
         values.append(f"{name}={merged}")
         changed.append(f"{name} IS NOT {merged}")
@@ -70,18 +70,19 @@ def measure(blobs, parts, indexed, direct):
                          (SCHEMA if indexed else SCHEMA.replace(INDEX, "")))
         db.execute("INSERT INTO chat_sessions(id,project_id,harness,created_at,updated_at) VALUES('s','p','acp',0,0)")
         db.commit()
-        requests = [(b, None, None, None, "acp") for b in blobs]
-        requests[0] = (blobs[0], None, "native", None, "acp")
-        requests.append((blobs[-1], 42, None, "final", "acp"))
+        defaults = dict.fromkeys(FIELDS)
+        requests = [dict(defaults, parts_json=b, native_harness="acp") for b in blobs]
+        requests[0]["result_native_session_id"] = "native"
+        requests.append(dict(requests[-1], completed_at=42, result_native_message_id="final"))
         start = time.perf_counter_ns()
         cpu = time.process_time_ns()
         rows = [write(db, direct, params) for params in requests]
         cpu_ms = (time.process_time_ns() - cpu) / 1e6
         elapsed = (time.perf_counter_ns() - start) / 1e6
-        expected = [("s", "assistant", 1, p[1], "parent", len(p[0])) for p in requests]
+        expected = [("s", "assistant", 1, p["completed_at"], "parent", len(p["parts_json"])) for p in requests]
         if rows != expected or write(db, direct, requests[-1]) is not None:
             raise ValueError("checkpoint row or repeated completion mismatch")
-        if write(db, direct, (blobs[-1], None, None, None, None)) is not None:
+        if write(db, direct, dict(defaults, parts_json=blobs[-1])) is not None:
             raise ValueError("missing metadata overwrote stored fields")
         result, = db.execute("""SELECT json(parts_json) FROM chat_messages JOIN chat_sessions
             ON active_leaf_id=chat_messages.id AND session_id=chat_sessions.id
