@@ -1,0 +1,12 @@
+<signal name="verified" label="完成配对" />
+<signal name="size" label="每端会话总数" />
+<signal name="busy" label="每端忙碌会话" />
+<signal name="round" label="轮次" />
+<signal name="first" label="先测版本" />
+<signal name="oldMs" label="基线中位耗时（毫秒）" better="lower" />
+<signal name="newMs" label="候选中位耗时（毫秒）" better="lower" />
+<signal name="ratio" label="活动请求加速倍数" better="higher" />
+<view headline="verified">
+  <text>每轮交替执行两个版本各 5 个本地 HTTP 请求。用中位数计算每对倍率。每次核对两个项目的会话总数、忙碌数和实验数，结束后核对空闲状态和保存的回复。</text>
+  <table name="activity" title="项目活动接口" columns="size busy round first oldMs newMs ratio" last="72" />
+</view>
