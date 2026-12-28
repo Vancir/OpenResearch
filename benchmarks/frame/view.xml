@@ -1,37 +1,12 @@
-<signal name="index" label="序号" />
-<signal name="block" label="配对组" />
-<signal name="shape" label="文本结构" />
-<signal name="label" label="构建" />
-<signal name="n" label="段数" />
-<signal name="size" label="每段字节" />
-<signal name="first" label="首段显示（毫秒）" better="lower" />
-<signal name="last" label="末段显示（毫秒）" better="lower" />
-<signal name="startup" label="请求到首段释放（毫秒）" better="lower" />
-<signal name="sendToLast" label="请求到完整显示（毫秒）" better="lower" />
-<signal name="emit" label="输出耗时（毫秒）" />
-<signal name="correct" label="内容一致" />
-<signal name="down" label="模拟隧道下行字节" better="lower" />
-<signal name="up" label="模拟隧道上行字节" better="lower" />
-<signal name="verified" label="已核对回复" />
-<signal name="markerRTT" label="计时起点误差上界（毫秒）" />
-<signal name="tail" label="末段释放到显示上界（毫秒）" better="lower" />
-<signal name="p95gap" label="文本更新间隔 P95（毫秒）" better="lower" />
-<signal name="updates" label="可见文本更新次数" />
-<signal name="stableVisible" label="末字连续两帧可见" />
-<signal name="stableTail" label="末段放行至末字可见上界（毫秒）" better="lower" />
-<signal name="sendToStable" label="请求至末字可见（毫秒）" better="lower" />
-<signal name="blocked" label="长任务超过 50 毫秒部分的总时长（毫秒）" better="lower" />
-<signal name="longTasks" label="主线程长任务数" better="lower" />
-<signal name="longest" label="最长任务（毫秒）" better="lower" />
-<signal name="LayoutDuration" label="布局（毫秒）" />
-<signal name="RecalcStyleDuration" label="样式计算（毫秒）" />
-<signal name="ScriptDuration" label="脚本（毫秒）" />
-<signal name="TaskDuration" label="任务（毫秒）" />
-<signal name="gap" label="距滚动底部（像素）" />
-<signal name="below" label="末字底缘相对视口底缘（像素）" />
-<signal name="endDelay" label="全文后观察时长（毫秒）" />
-<signal name="settledVisible" label="结束后单次可见" />
+<signal name="verified" label="已核对更新" />
+<signal name="mode" label="变体" />
+<signal name="round" label="轮次" />
+<signal name="kib" label="正文 KiB" />
+<signal name="same" label="采样坐标和尺寸相同" />
+<signal name="prefixMs" label="前缀排版（毫秒）" better="lower" />
+<signal name="updateMs" label="最后 16 KiB 更新（毫秒）" better="lower" />
+<signal name="readMs" label="几何核对（毫秒）" />
 <view headline="verified">
-  <text>每版一次超长文本诊断，先测纯文本优化版。每次核对 DOM、存储及完成状态。末字在全文出现后 3 秒内未连续两帧位于视口且无遮挡，记为未见，耗时留空。无逐帧消息监听。</text>
-  <table name="render" title="同一后端的前端对照" columns="index block shape label n size stableVisible settledVisible LayoutDuration RecalcStyleDuration ScriptDuration TaskDuration gap below endDelay stableTail sendToStable sendToLast tail first p95gap updates longTasks blocked longest down up emit startup last markerRTT correct" last="2" />
+  <text>在已加载的聊天页面内直接更新文本。每个尺寸正反序各一次，先测前缀，再测末段，最后核对几何位置。此测量不含 React 和网络耗时。</text>
+  <table name="mounted" title="真实聊天布局" columns="kib round mode same prefixMs updateMs readMs" last="36" />
 </view>

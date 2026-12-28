@@ -1,5 +1,5 @@
-import {schedule,fixture,checkReply} from './fixtures.mjs'
-import {watchReply} from './viewport.mjs'
+import {fixture} from './fixtures.mjs'
+import {measureMounted} from './mounted.mjs'
 import {createServer} from 'node:http'
 import {createHash} from 'node:crypto'
 import {readFileSync} from 'node:fs'
@@ -19,11 +19,14 @@ const agent=await startAgentScripts(), outside=await startOutside(), browser=awa
 const smoke=!!process.env.P4_SMOKE
 
 const assets=resolve(process.env.P4_VARIANTS)
-const samples=schedule(smoke)
+const sizes=smoke?[4]:[20,65]
+const modes=['replace','append','contain','contain-append','fixed','wrap','body','isolate','ltr']
+const rounds=smoke?1:2
+const total=sizes.length*modes.length*rounds
 const report=data=>console.log('::orx:: '+JSON.stringify(data))
 let verified=0
 report({phase:'setup',step:1,of:1,unit:'environments'})
-report({phase:'measure',step:0,of:samples.length,unit:'replies'})
+report({phase:'measure',step:0,of:total,unit:'updates'})
 const watch=setTimeout(()=>{throw Error('timeout')},1800000)
 async function until(test,label,attempts=1000) {
  for(let i=0;i<attempts;i++){
@@ -32,23 +35,10 @@ async function until(test,label,attempts=1000) {
  }
  throw Error(label)
 }
-async function sample(orx,peer,projectId,index,{block,shape,label,n,size}){
- const {prefix,id,home}=peer
- const traffic=()=>{
-  let up=0,down=0
-  for(const line of readFileSync(join(home,'tunnel-bytes'),'utf8').trim().split('\n')){
-   const [d,u]=line.split(' ').map(Number)
-   up+=u;down+=d
-  }
-  return {up,down}
- }
+async function sample(orx,prefix,projectId,id){
+ const label='prose'
  const {session}=await orx.api(prefix+'/api/chat/sessions',{projectId})
  const url=prefix+'/api/chat/sessions/'+session.id
- const token='Probe '+String(index).padStart(3,'0')+' '+n+' '+size
- const gate=j=>token+' chunk '+j
- const {chunks,target,expected}=fixture(shape,n,size)
- const full=chunks.join('')
- agent.script(token,chunks.flatMap((say,i)=>[{hold:gate(i)},{say}]))
  const page=await browser.newPage()
 
  const errors=[]
@@ -88,8 +78,8 @@ async function sample(orx,peer,projectId,index,{block,shape,label,n,size}){
   console.log('BUNDLE',label,app,hash)
   await delay(150)
   await page.waitForFunction(()=>document.visibilityState==='visible')
-  const ready='Ready '+index
-  const warm='Warm up '+index
+  const ready='Ready'
+  const warm='Warm up'
   agent.script(warm,[{say:ready},{hold:warm},{say:' for measurement.'}])
   await orx.api(url+'/message',{text:warm})
   await agent.reached(warm)
@@ -98,64 +88,25 @@ async function sample(orx,peer,projectId,index,{block,shape,label,n,size}){
   await page.getByText(ready+' for measurement.',{exact:true}).waitFor()
   await page.getByRole('button',{name:'Stop',exact:true}).waitFor({state:'hidden'})
   checkTransport()
-  const cdp=await page.context().newCDPSession(page)
-  await cdp.send('Performance.enable')
-  const snapshot=async()=>Object.fromEntries((await cdp.send('Performance.getMetrics')).metrics.map(({name,value})=>[name,value]))
-  const before=traffic()
-  const initial=await snapshot()
-  const sendTime=await page.evaluate(()=>performance.now())
-  await orx.api(url+'/message',{text:token})
-  await agent.reached(gate(0))
-  const startRequest=performance.now()
-  const start=await page.evaluate(watchReply,target)
-  const t=performance.now()
-  const markerRTT=t-startRequest
-  const startup=start-sendTime
-  for(let i=0;i<n;i++){
-   if(i)await agent.reached(gate(i))
-   agent.release(gate(i))
-   if(i<n-1)await delay(10)
+  for(const n of sizes){
+   const text=fixture('boundary',n,16384).chunks.join('')
+   let reference
+   for(let round=0;round<rounds;round++){
+    for(const mode of round?[...modes].reverse():modes){
+     const {geometry,ancestry,...costs}=await page.evaluate(measureMounted,{mode,text,ready:ready+' for measurement.'})
+     if(!verified)console.log('ANCESTRY',JSON.stringify(ancestry))
+     if(!reference)reference=JSON.stringify(geometry)
+     const same=Number(reference===JSON.stringify(geometry))
+     if(mode==='replace')assert(same)
+     if(!same||mode==='replace')console.log('BOUNDS',n,mode,JSON.stringify(geometry))
+     report({row:'mounted',m:{mode,round,kib:n*16,same,...costs}})
+     report({step:++verified,m:{verified}})
+    }
+   }
   }
-  const emit=performance.now()-t
-  console.log('Released',label,n,'chunks in',emit,'ms')
-
-  await page.waitForFunction(()=>window.measure.finished,null,{timeout:120000})
-  const final=await snapshot()
-  const costs={}
-  for(const key of ['LayoutDuration','RecalcStyleDuration','ScriptDuration','TaskDuration']){
-   const ms=(final[key]-initial[key])*1000
-   assert(Number.isFinite(ms)&&ms>=0,key)
-   costs[key]=ms
-  }
-  const marks=await page.evaluate(()=>window.measure)
-  assert(!marks.regressed,'reply shrank')
-  assert(await page.evaluate(checkReply,expected),'rendered text or format')
-  await page.getByRole('button',{name:'Stop',exact:true}).waitFor({state:'hidden',timeout:30000})
-  assert(await page.evaluate(checkReply,expected),'final text or format')
-  await delay(150)
-  checkTransport()
-  const settled=await page.evaluate(()=>window.inspectEnd())
-  assert(marks.geometry && settled.geometry,'No final glyph bounds')
-  console.log('END',JSON.stringify({label,costs,geometry:marks.geometry,settled,consecutive:marks.consecutive,endDelay:marks.endDelay}))
-  const after=traffic()
-  const down=after.down-before.down,up=after.up-before.up
-  assert(down>0&&up>0)
-  const {messages}=await orx.api(url+'/history')
-  assert(messages.at(-1).completedAt!=null,'stored completion')
-  assert.equal(messages.at(-1).parts.map(p=>p.text??'').join('')===full,true,'stored reply')
   assert.deepEqual(errors,[])
-  const sendToLast=startup+marks.last
-  const gaps=marks.gaps.sort((a,b)=>a-b)
-  const tail=marks.last-emit
-  const timing={block,shape,label,index,n,size,first:marks.first,last:marks.last,startup,sendToLast,down,up,emit,tail,markerRTT,updates:gaps.length+1,correct:1}
-  if(gaps.length)timing.p95gap=gaps[Math.ceil(gaps.length*.95)-1]
-
-  const {stable,longTasks,blocked,longest}=marks
-  Object.assign(timing,{stableVisible:Number(stable!=null),longTasks,blocked,longest})
-  if(stable!=null)Object.assign(timing,{stableTail:stable-emit,sendToStable:startup+stable})
-  Object.assign(timing,costs,{gap:marks.geometry.gap,below:marks.geometry.below,endDelay:marks.endDelay,settledVisible:Number(settled.visible)})
-  report({row:'render',m:timing})
-  report({step:++verified,m:{verified}})
+  checkTransport()
+  await page.getByText(ready+' for measurement.',{exact:true}).waitFor()
  }finally{
   await page.close()
   await proxy.close()
@@ -175,12 +126,10 @@ try{
   const prefix='/_orx/workspaces/'+id
   await orx.onboard(prefix)
   const {project}=await orx.api(prefix+'/api/projects',{name:'frame',path:join(home,'projects','frame'),createFolder:true,requireNewFolder:true,initializeGit:true})
-  for(const [index,visit] of samples.entries()){
-   await sample(orx,{prefix,id,home},project.id,index,visit)
-  }
+  await sample(orx,prefix,project.id,id)
  } finally {await orx.close()}
  assert.deepEqual(agent.finish(),[])
- assert.equal(verified,samples.length)
+ assert.equal(verified,total)
 }finally{
  clearTimeout(watch)
  await browser.close()

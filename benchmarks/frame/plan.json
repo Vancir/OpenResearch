@@ -1,12 +1,9 @@
 {
-  "plan": [
-    {"phase":"setup","of":1,"unit":"environments"},
-    {"phase":"measure","of":2,"unit":"replies"}
-  ],
-  "brief": {
-    "question":"Which work dominates the browser during a 1040 KiB paragraph? Does the last glyph remain offscreen?",
-    "healthy":"One fresh page per arm. Both must verify DOM text, persisted history and completion. A single busy render may take over a minute after Released.",
-    "noise":"Both builds missed visibility in preflight. Zero stableVisible is an outcome to diagnose. Compare final geometry with settledVisible. A measurement times out at 120 seconds after release.",
-    "worth_a_flag":"Browser error, wrong bundle, text mismatch, transport fallback or missing completion."
+  "plan":[{"phase":"setup","of":1,"unit":"environments"},{"phase":"measure","of":36,"unit":"updates"}],
+  "brief":{
+    "question":"Does the mounted chat layout amplify text mutation costs?",
+    "healthy":"Two sizes, nine modes in forward and reverse order. The temporary DOM change and original paragraph are checked each time.",
+    "noise":"Only updateMs times the last 16 KiB. Prefix cost and geometry reads are separate. The 1040 KiB case can be slow.",
+    "worth_a_flag":"Unexpected markup, text differences, socket fallback, errors or unstable baseline geometry."
   }
 }
