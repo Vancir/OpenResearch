@@ -527,3 +527,34 @@ test('long replies follow the latest text until the reader scrolls up', async ({
     }
   }
 })
+
+test('a streamed paragraph becomes a formatted list as the reply grows', async ({ page, project, agent }) => {
+  const prompt = 'Show the two results.'
+  agent.script(prompt, [
+    { say: '1' },
+    { hold: 'number' },
+    { say: '. 第一项 **verified** with `model`' },
+    { hold: 'list' },
+    { say: '\n2. Next value $x^2$ at www.example.org' },
+  ])
+  await project.open(page)
+  await send(page, prompt)
+  await agent.reached('number')
+  await expect(page.locator('.chat-thread .md p').filter({ hasText: /^1$/ })).toBeVisible()
+  agent.release('number')
+  await agent.reached('list')
+  const items = page.locator('.chat-thread .md ol > li')
+  await expect(items.first()).toContainText('第一项')
+  await expect(items.first().locator('strong')).toHaveText('verified')
+  await expect(items.first().locator('code')).toHaveText('model')
+  agent.release('list')
+  const check = async () => {
+    await expect(items).toHaveCount(2)
+    await expect(items.last().locator('.katex')).toBeVisible()
+    await expect(items.last().getByRole('link', { name: 'www.example.org' })).toBeVisible()
+  }
+  await check()
+  await expect(page.getByRole('button', { name: 'Stop', exact: true })).toBeHidden()
+  await page.reload()
+  await check()
+})
