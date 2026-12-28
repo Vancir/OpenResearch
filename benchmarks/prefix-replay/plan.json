@@ -1,0 +1,9 @@
+{
+ "plan":[{"phase":"replay","of":60,"unit":"traces"}],
+ "brief":{
+   "question":"Under the same logical byte budget, does admitting multiple oversized streams avoid cyclic eviction?",
+   "healthy":"Single low-priority Node process. 12 traces and five policies including the existing TypeScript receiver. Exact byte and content checks.",
+   "noise":"Node stripTypeScriptTypes is experimental. This models payload bytes without network or timing measurements. Legal full snapshots are valid.",
+   "worth_a_flag":"Different trace fingerprints, reconstructed contents, accounting errors, or receiver cache divergence."
+ }
+}

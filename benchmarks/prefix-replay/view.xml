@@ -1,0 +1,15 @@
+<signal name="verified" label="重建验证通过的回放" />
+<signal name="name" label="场景" />
+<signal name="policy" label="缓存策略" />
+<signal name="frames" label="总帧数" />
+<signal name="body" label="发送正文字节" />
+<signal name="unique" label="最终正文字节" />
+<signal name="full" label="全文帧数" />
+<signal name="peak" label="峰值缓存计费字节" />
+<signal name="amplification" label="正文放大率" better="lower" />
+<signal name="largestRepeats" label="单会话最多重发次数" />
+<signal name="digest" label="输入摘要" />
+<view>
+  <text>在相同合成输入上计算正文传输量。single 调用真实前端还原函数，其余策略为模型。模拟计费字节不等同于进程内存。</text>
+  <table name="traces" title="交错回复缓存模拟" columns="name policy frames full unique body amplification peak largestRepeats" last="60" />
+</view>
