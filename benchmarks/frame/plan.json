@@ -1,9 +1,9 @@
 {
-  "plan":[{"phase":"setup","of":1,"unit":"environments"},{"phase":"measure","of":36,"unit":"updates"}],
+  "plan":[{"phase":"setup","of":1,"unit":"environments"},{"phase":"prepare","of":11,"unit":"checkpoints"},{"phase":"measure","of":28,"unit":"updates"}],
   "brief":{
-    "question":"Does the mounted chat layout amplify text mutation costs?",
-    "healthy":"Two sizes, nine modes in forward and reverse order. The temporary DOM change and original paragraph are checked each time.",
-    "noise":"Only updateMs times the last 16 KiB. Prefix cost and geometry reads are separate. The 1040 KiB case can be slow.",
-    "worth_a_flag":"Unexpected markup, text differences, socket fallback, errors or unstable baseline geometry."
+    "question":"Does the Markdown paragraph direction style explain long layout times inside the chat?",
+    "healthy":"Eleven readiness checks including a held warm-up. Two sizes and seven modes in forward and reverse order. Each temporary edit must restore the original paragraph.",
+    "noise":"Update timing covers only the last 16 KiB. The 1040 KiB case can be slow. START and OK include elapsed wall time.",
+    "worth_a_flag":"Preparation timeout, text mismatch, socket fallback, unstable baseline geometry or page errors."
   }
 }

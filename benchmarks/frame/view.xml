@@ -8,5 +8,5 @@
 <signal name="readMs" label="几何核对（毫秒）" />
 <view headline="verified">
   <text>在已加载的聊天页面内直接更新文本。每个尺寸正反序各一次，先测前缀，再测末段，最后核对几何位置。此测量不含 React 和网络耗时。</text>
-  <table name="mounted" title="真实聊天布局" columns="kib round mode same prefixMs updateMs readMs" last="36" />
+  <table name="mounted" title="真实聊天布局" columns="kib round mode same prefixMs updateMs readMs" last="28" />
 </view>

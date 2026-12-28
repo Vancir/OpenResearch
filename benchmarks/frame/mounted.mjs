@@ -4,7 +4,7 @@ export function measureMounted({ready,mode,text}){
   const p=mode==='body'?original.cloneNode(true):original
   const md=original.closest('.md')
   const previousStyle=p.getAttribute('style')
-  const previousLang=p.getAttribute('lang')
+  const previousDir=p.getAttribute('dir')
   if(mode==='body'){
     const styles=getComputedStyle(original)
     Object.assign(p.style,{position:'absolute',top:'0',left:'0',margin:'0',font:styles.font,width:styles.width,overflowWrap:styles.overflowWrap})
@@ -13,8 +13,7 @@ export function measureMounted({ready,mode,text}){
   if(p.childNodes.length!==1 || p.firstChild.nodeType!==Node.TEXT_NODE)throw Error('Unexpected paragraph')
   const node=p.firstChild
   const before=md.getAttribute('style')
-  const direction=md.getAttribute('dir')
-  const props=['display','width','minWidth','maxWidth','height','font','overflowWrap','wordBreak','whiteSpace','textWrap','textRendering','contain','position','direction','userSelect','fontKerning','hyphens','letterSpacing','wordSpacing','fontVariantLigatures','webkitFontSmoothing','textAlign','textAutospace','textSpacingTrim']
+  const props=['display','width','minWidth','maxWidth','height','font','overflowWrap','wordBreak','whiteSpace','textWrap','textRendering','contain','position','direction','unicodeBidi','userSelect','fontKerning','hyphens','letterSpacing','wordSpacing','fontVariantLigatures','webkitFontSmoothing','textAlign','textAutospace','textSpacingTrim']
   const ancestry=[]
   for(let el=p;el;el=el.parentElement){
     const style=getComputedStyle(el)
@@ -22,10 +21,10 @@ export function measureMounted({ready,mode,text}){
   }
   try{
     if(mode.includes('contain'))md.style.contain='inline-size'
-    if(mode.includes('fixed'))md.style.width=getComputedStyle(md).width
-    if(mode==='isolate')md.style.contain='layout paint'
-    if(mode==='ltr')md.dir='ltr'
-    if(mode==='wrap')md.style.overflowWrap='break-word'
+    if(mode.startsWith('bidi')){
+      p.style.unicodeBidi='isolate'
+      p.dir='auto'
+    }
     const prefix=text.slice(0,-16384)
     const tail=text.slice(-16384)
     const t=performance.now()
@@ -50,16 +49,14 @@ export function measureMounted({ready,mode,text}){
     }
     return {ancestry,geometry:{prefixHeight,height,width,points},prefixMs:start-t,updateMs:end-start,readMs:performance.now()-end}
   }finally{
+    if(p!==original)p.remove()
     node.data=ready
     if(previousStyle===null)p.removeAttribute('style')
     else p.setAttribute('style',previousStyle)
-    if(previousLang===null)p.removeAttribute('lang')
-    else p.setAttribute('lang',previousLang)
-    if(mode==='body')p.remove()
-    if(direction===null)md.removeAttribute('dir')
-    else md.setAttribute('dir',direction)
+    if(previousDir===null)p.removeAttribute('dir')
+    else p.setAttribute('dir',previousDir)
     if(before===null)md.removeAttribute('style')
     else md.setAttribute('style',before)
-    if(!original.offsetHeight||original.textContent!==ready)throw Error('Restore failed')
+    if((p!==original&&p.isConnected)||!original.offsetHeight||original.textContent!==ready)throw Error('Restore failed')
   }
 }

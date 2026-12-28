@@ -20,13 +20,33 @@ const smoke=!!process.env.P4_SMOKE
 
 const assets=resolve(process.env.P4_VARIANTS)
 const sizes=smoke?[4]:[20,65]
-const modes=['replace','append','contain','contain-append','fixed','wrap','body','isolate','ltr']
+const modes=['replace','append','contain','contain-append','body','bidi','bidi-append']
 const rounds=smoke?1:2
 const total=sizes.length*modes.length*rounds
 const report=data=>console.log('::orx:: '+JSON.stringify(data))
 let verified=0
 report({phase:'setup',step:1,of:1,unit:'environments'})
-report({phase:'measure',step:0,of:total,unit:'updates'})
+report({phase:'prepare',step:0,of:11,unit:'checkpoints'})
+let prepared=0
+async function bounded(name,promise,limit=60000){
+ const start=performance.now()
+ let timer
+ console.log('START',name)
+ try{
+  const result=await Promise.race([promise,new Promise((_,reject)=>{
+   timer=setTimeout(()=>reject(Error('Timed out at '+name)),limit)
+  })])
+  console.log('OK',name,Math.round(performance.now()-start),'ms')
+  return result
+ }finally{
+  clearTimeout(timer)
+ }
+}
+async function prepare(name,promise){
+ const result=await bounded(name,promise)
+ report({step:++prepared})
+ return result
+}
 const watch=setTimeout(()=>{throw Error('timeout')},1800000)
 async function until(test,label,attempts=1000) {
  for(let i=0;i<attempts;i++){
@@ -41,6 +61,7 @@ async function sample(orx,prefix,projectId,id){
  const url=prefix+'/api/chat/sessions/'+session.id
  const page=await browser.newPage()
 
+ page.setDefaultTimeout(45000)
  const errors=[]
  const pagePath='/projects/'+projectId+'/tasks/'+session.id+'?machine='+id
  const root=join(assets,label)
@@ -68,8 +89,8 @@ async function sample(orx,prefix,projectId,id){
  }
  page.on('pageerror',err=>errors.push(String(err)))
  try {
-  await page.goto(proxy.url+pagePath)
-  await page.getByRole('textbox',{name:/^(Describe |Ask a follow-up)/}).waitFor()
+  await prepare('navigate',page.goto(proxy.url+pagePath))
+  await prepare('composer',page.getByRole('textbox',{name:/^(Describe |Ask a follow-up)/}).waitFor())
   const app=[...modules].find(file=>file.startsWith('assets/AppRoot-'))
   assert(app,'Missing application bundle')
   const hash=createHash('sha256').update(readFileSync(join(root,app))).digest('hex')
@@ -77,23 +98,25 @@ async function sample(orx,prefix,projectId,id){
   assert(pin.split('\n').includes(hash+'  '+label+'/'+app),'unrecognized UI build')
   console.log('BUNDLE',label,app,hash)
   await delay(150)
-  await page.waitForFunction(()=>document.visibilityState==='visible')
+  await prepare('visible',page.waitForFunction(()=>document.visibilityState==='visible'))
   const ready='Ready'
   const warm='Warm up'
   agent.script(warm,[{say:ready},{hold:warm},{say:' for measurement.'}])
-  await orx.api(url+'/message',{text:warm})
-  await agent.reached(warm)
-  await page.getByText(ready,{exact:true}).waitFor()
+  await prepare('warm-request',orx.api(url+'/message',{text:warm}))
+  await prepare('warm-agent',agent.reached(warm))
+  await prepare('warm-partial',page.getByText(ready,{exact:true}).waitFor())
   agent.release(warm)
   await page.getByText(ready+' for measurement.',{exact:true}).waitFor()
-  await page.getByRole('button',{name:'Stop',exact:true}).waitFor({state:'hidden'})
+  await prepare('warm-completed',page.getByRole('button',{name:'Stop',exact:true}).waitFor({state:'hidden'}))
   checkTransport()
+  assert.equal(prepared,11)
+  report({phase:'measure',step:0,of:total,unit:'updates'})
   for(const n of sizes){
    const text=fixture('boundary',n,16384).chunks.join('')
    let reference
    for(let round=0;round<rounds;round++){
     for(const mode of round?[...modes].reverse():modes){
-     const {geometry,ancestry,...costs}=await page.evaluate(measureMounted,{mode,text,ready:ready+' for measurement.'})
+     const {geometry,ancestry,...costs}=await bounded([n,round,mode].join('-'),page.evaluate(measureMounted,{mode,text,ready:ready+' for measurement.'}),90000)
      if(!verified)console.log('ANCESTRY',JSON.stringify(ancestry))
      if(!reference)reference=JSON.stringify(geometry)
      const same=Number(reference===JSON.stringify(geometry))
@@ -107,6 +130,9 @@ async function sample(orx,prefix,projectId,id){
   assert.deepEqual(errors,[])
   checkTransport()
   await page.getByText(ready+' for measurement.',{exact:true}).waitFor()
+ }catch(error){
+  console.error('FAILED',String(error),{prepared,verified,errors,upgrades:proxy.upgrades,streams:proxy.streams,sockets:proxy.openSockets()})
+  throw error
  }finally{
   await page.close()
   await proxy.close()
@@ -116,15 +142,15 @@ async function sample(orx,prefix,projectId,id){
 }
 try{
 
- const orx=await startOrx({agent,outside,binary:bin('candidate'),env:{ORX_TEST_SPEEDUP:'1'}})
+ const orx=await prepare('server',startOrx({agent,outside,binary:bin('candidate'),env:{ORX_TEST_SPEEDUP:'1'}}))
  try {
-  await orx.onboard()
+  await prepare('onboard',orx.onboard())
   const host='frame',home=orx.addRemote(host,{binary:bin('candidate')})
   await orx.api('/api/remote/hosts',{command:host,keepMatched:false})
   const {id}=await orx.api('/api/remote/sessions',{host})
-  await until(async()=>(await orx.api('/api/remote/sessions/'+id)).status==='connected','connect')
+  await prepare('connect',until(async()=>(await orx.api('/api/remote/sessions/'+id)).status==='connected','connect'))
   const prefix='/_orx/workspaces/'+id
-  await orx.onboard(prefix)
+  await prepare('peer',orx.onboard(prefix))
   const {project}=await orx.api(prefix+'/api/projects',{name:'frame',path:join(home,'projects','frame'),createFolder:true,requireNewFolder:true,initializeGit:true})
   await sample(orx,prefix,project.id,id)
  } finally {await orx.close()}
