@@ -1,6 +1,7 @@
 import {waitForWarmAgent} from './agentProbe.mjs'
 import {schedule,fixture,checkReply} from './fixtures.mjs'
 import {watchReply} from './viewport.mjs'
+import {availableParallelism,loadavg} from 'node:os'
 import {createServer} from 'node:http'
 import {createHash} from 'node:crypto'
 import {readFileSync} from 'node:fs'
@@ -16,12 +17,37 @@ const {startAgentScripts}=await import(resolve('e2e/src/agent.ts'))
 const {startOutside}=await import(resolve('e2e/src/outside.ts'))
 const {startPageProxy}=await import(resolve('e2e/src/page-proxy.ts'))
 const {startOrx}=await import(resolve('e2e/src/orx.ts'))
-const agent=await startAgentScripts(), outside=await startOutside(), browser=await chromium.launch()
 const smoke=!!process.env.P4_SMOKE
 
 const assets=resolve(process.env.P4_VARIANTS)
 const samples=schedule(smoke)
 const report=data=>console.log('::orx:: '+JSON.stringify(data))
+let prepared=0
+async function prepare(label,step,operation){
+ const start=performance.now()
+ console.log('SETUP',label,step,'load',loadavg()[0])
+ try{
+  const result=await operation()
+  console.log('READY',label,step,Math.round(performance.now()-start),'ms')
+  report({phase:'setup',step:++prepared,of:5,unit:'checks'})
+  return result
+ }catch(error){
+  console.error('SETUP FAILED',label,step,'load',loadavg()[0])
+  throw error
+ }
+}
+const cores=availableParallelism()
+const perCore=()=>loadavg()[0]/cores
+async function checkLoad(){
+ const start=performance.now()
+ while(perCore()>3){
+  if(performance.now()-start>=240000)throw Error('Host remained overloaded before measurement')
+  console.log('LOAD',loadavg()[0],'on',cores,'logical CPUs')
+  await delay(10000)
+ }
+}
+await prepare('host','initial load',checkLoad)
+const agent=await startAgentScripts(), outside=await startOutside(), browser=await chromium.launch()
 let verified=0
 console.log('BROWSER',browser.version())
 const watch=setTimeout(()=>{throw Error('timeout')},1800000)
@@ -101,6 +127,7 @@ async function sample(orx,projectId,index,{block,shape,label,n,size}){
   await cdp.send('Performance.enable')
   const counters=async()=>Object.fromEntries((await cdp.send('Performance.getMetrics')).metrics.map(({name,value})=>[name,value]))
   const before=await counters()
+  const loadStart=perCore()
   const sendTime=await page.evaluate(()=>performance.now())
   await orx.api(url+'/message',{text:token})
   await bounded('first chunk',agent.reached(gate(0)))
@@ -136,7 +163,7 @@ async function sample(orx,projectId,index,{block,shape,label,n,size}){
   const sendToLast=startup+marks.last
   const gaps=marks.gaps.sort((a,b)=>a-b)
   const tail=marks.last-emit
-  const timing={block,shape,label,index,n,size,interval,first:marks.first,last:marks.last,startup,sendToLast,layoutMs,scriptMs,replacements:marks.replacements,emit,tail,markerRTT,updates:gaps.length+1,correct:1}
+  const timing={block,shape,label,index,n,size,interval,loadStart,loadEnd:perCore(),first:marks.first,last:marks.last,startup,sendToLast,layoutMs,scriptMs,replacements:marks.replacements,emit,tail,markerRTT,updates:gaps.length+1,correct:1}
   if(gaps.length)timing.p95gap=gaps[Math.ceil(gaps.length*.95)-1]
 
   const {stable,longTasks,blocked,longest}=marks
@@ -156,11 +183,11 @@ async function sample(orx,projectId,index,{block,shape,label,n,size}){
 }
 try{
 
- const orx=await startOrx({agent,outside,binary:bin('candidate'),env:{ORX_TEST_SPEEDUP:'1'}})
+ const orx=await prepare('local','server',()=>startOrx({agent,outside,binary:bin('candidate'),env:{ORX_TEST_SPEEDUP:'1'}}))
  try {
-  await orx.onboard()
-  const project=await orx.createProject('inline')
-  report({phase:'setup',step:1,of:1,unit:'environments'})
+  await prepare('local','onboard',()=>orx.onboard())
+  const project=await prepare('local','project',()=>orx.createProject('inline'))
+  await prepare('host','measurement load',checkLoad)
   report({phase:'measure',step:0,of:samples.length,unit:'replies'})
   for(const [index,visit] of samples.entries()){
    await sample(orx,project.id,index,visit)

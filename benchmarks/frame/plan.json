@@ -2,8 +2,8 @@
   "plan": [
     {
       "phase": "setup",
-      "of": 1,
-      "unit": "environments"
+      "of": 5,
+      "unit": "checks"
     },
     {
       "phase": "measure",
@@ -14,7 +14,7 @@
   "brief": {
     "question": "Does reusing the parsed inline code prefix improve long formatted replies without slowing down short or multi-paragraph replies?",
     "healthy": "Four alternating blocks of seven paired workloads on one release service. Each starts a fresh session and requires a held warm-up. Same input hash for early and burst.",
-    "noise": "Only burst omits artificial delays. Each block still passes through the local ACP gate. Bundle hashes differ between arms.",
+    "noise": "Before measurements LOAD can wait up to 4 minutes for host contention to drop. Only burst omits artificial delays. Each block still passes through the local ACP gate. Bundle hashes differ between arms.",
     "worth_a_flag": "Agent timeouts, wrong code markup or storage, shrinking reply, WebSocket loss or a missing visible last glyph."
   }
 }

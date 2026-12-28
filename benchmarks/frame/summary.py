@@ -11,6 +11,7 @@ cases = [('short',24,2048), ('paragraph',320,1024), ('early',320,1024),
          ('middle',320,1024), ('burst',320,1024), ('chinese',80,4096), ('mixed',80,4096)]
 smoke = '--smoke' in sys.argv[2:]
 blocks = 1 if smoke else 4
+assert [r['step'] for r in records if r.get('phase')=='setup']==list(range(6))
 sources = [line.split() for line in raw if line.startswith('INPUT ')]
 assert len(rows)==len(sources)
 assert len({s[4] for s in sources if s[2] in ('early','burst')})==1
@@ -35,14 +36,14 @@ for i, row in enumerate(rows):
         row['tailLower']=max(0,row['stableTail']-row['markerRTT'])
     assert digest==sources[i//2*2][4]
     assert ('stableTail' in row) == ('sendToStable' in row) == bool(row['stableVisible'])
-    assert row['stableVisible'] in (0,1) and min(row['layoutMs'],row['scriptMs'],row['replacements'])>=0
+    assert row['stableVisible'] in (0,1) and min(row['loadStart'],row['loadEnd'],row['layoutMs'],row['scriptMs'],row['replacements'])>=0
 
 print('Verified',len(rows),'replies in',blocks,'blocks')
 for shape,_,_ in cases:
     a,b = [[r for r in rows if r['label']==arm and r['shape']==shape] for arm in arms]
     print(shape,'visible by arm',*[sum(r['stableVisible'] for r in cell) for cell in (a,b)],'of',blocks)
     print('metric append inline paired_ratio base_higher pairs ratios')
-    for key in ('sendToStable','stableTail','tailLower','sendToFirst','first','p95gap','updates','blocked','longTasks','longest','startup','sendToLast','tail','emit','markerRTT','layoutMs','scriptMs','replacements'):
+    for key in ('sendToStable','stableTail','tailLower','sendToFirst','first','p95gap','updates','blocked','longTasks','longest','startup','sendToLast','tail','emit','markerRTT','layoutMs','scriptMs','replacements','loadStart','loadEnd'):
         pairs = [(x[key],y[key]) for x,y in zip(a,b,strict=True) if key in x and key in y]
         if not pairs:
             print(key,'unavailable')

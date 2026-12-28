@@ -1,5 +1,5 @@
 set -eu
-printf '%s\n' '::orx:: {"phase":"setup","step":0,"of":1,"unit":"environments"}'
+printf '%s\n' '::orx:: {"phase":"setup","step":0,"of":5,"unit":"checks"}'
 export PATH=/opt/homebrew/bin:$PATH
 export P4_CACHE=${P4_CACHE:-/private/tmp/orx-p4.Aq8UTIhk/release}
 export P4_VARIANTS=${P4_VARIANTS:-/private/tmp/orx-p4.Aq8UTIhk/variants}
