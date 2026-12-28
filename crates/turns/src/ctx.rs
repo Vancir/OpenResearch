@@ -962,8 +962,7 @@ impl TurnCtx {
             }
 
             TurnsDb(&store).write_chat_turn_checkpoint(checkpoint)?;
-            let mut message = self.assistant.clone();
-            let bytes = messages.upsert_message(&self.session_id, &mut message, Some(self))?;
+            let bytes = messages.checkpoint(self)?;
             for id in &self.read_steers {
                 host.owners.chats.consume_queued_steer(&store, id)?;
             }

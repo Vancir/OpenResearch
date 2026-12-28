@@ -4,6 +4,7 @@ use crate::{stored_to_wire, TurnEvent, Turns};
 use agents::transcript::WireMessage;
 use diesel::prelude::*;
 use diesel::sql_types::{BigInt, Bool, Text};
+use std::borrow::Cow;
 use store::Store;
 use system::error::{anyhow, Result};
 use system::lease::Leases;
@@ -418,16 +419,33 @@ impl MessageWrites<'_> {
         mut message: WireMessage,
     ) -> Result<WireMessage> {
         crate::targets::cap_tool_parts(&mut message.parts);
-        self.upsert_message(session_id, &mut message, None)?;
-        Ok(message)
+        let mut message = Cow::Owned(message);
+        if let Some((id, _)) = self.upsert_message(session_id, &mut message, None)? {
+            self.events.push(TurnEvent::message(&message, &id));
+        }
+        Ok(message.into_owned())
     }
 
-    pub(crate) fn upsert_message(
+    pub(crate) fn checkpoint(&mut self, turn: &crate::ctx::TurnCtx) -> Result<Option<usize>> {
+        let mut message = Cow::Borrowed(&turn.assistant);
+        let Some((session_id, bytes)) =
+            self.upsert_message(&turn.session_id, &mut message, Some(turn))?
+        else {
+            return Ok(None);
+        };
+        self.events.push(TurnEvent::ChatMessage {
+            session_id,
+            message: message.into_owned(),
+        });
+        Ok(Some(bytes))
+    }
+
+    fn upsert_message(
         &mut self,
         session_id: &str,
-        message: &mut WireMessage,
+        message: &mut Cow<'_, WireMessage>,
         turn: Option<&crate::ctx::TurnCtx>,
-    ) -> Result<Option<usize>> {
+    ) -> Result<Option<(String, usize)>> {
         use diesel::query_dsl::methods::FilterDsl;
         use diesel::upsert::excluded;
         use schema::{chat_messages as c, turn_sessions as t};
@@ -435,7 +453,7 @@ impl MessageWrites<'_> {
         let exists = diesel::select(diesel::dsl::exists(c::table.find(&message.id)))
             .get_result::<bool>(&mut *self.store.conn())?;
         if !exists && message.parent_id.is_none() {
-            message.parent_id = t::table
+            message.to_mut().parent_id = t::table
                 .find(session_id)
                 .select(t::active_leaf_id)
                 .first(&mut *self.store.conn())?;
@@ -504,12 +522,12 @@ impl MessageWrites<'_> {
             TurnsDb(self.store).set_chat_session_active_leaf(&session_id, Some(&message.id))?;
         }
 
+        let message = message.to_mut();
         message.role = role;
         message.created_at = created_at;
         message.completed_at = completed_at;
         message.parent_id = parent_id;
-        self.events.push(TurnEvent::message(message, &session_id));
-        Ok(Some(bytes as usize))
+        Ok(Some((session_id, bytes as usize)))
     }
 }
 
