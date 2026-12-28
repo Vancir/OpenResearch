@@ -1,23 +1,9 @@
 import assert from 'node:assert/strict'
 
-const inputs = [
-  ['short',24,2048], ['paragraph',320,1024], ['chinese',80,4096],
-  ['paragraphs',80,4096], ['mixed',80,4096], ['boundary',65,16384],
-]
-
 export function schedule(smoke) {
-  const cases = smoke ? inputs : inputs.filter(([shape]) => (shape==='boundary') === (process.env.P4_BOUNDARY==='1'))
-  const samples = []
-  for (let block=0; block<(smoke ? 1 : 6); block++) {
-    for (let i=0; i<cases.length; i++) {
-      const [shape,n,size] = cases[(i+block)%cases.length]
-      const labels = block%2 ? ['prose','normalized'] : ['normalized','prose']
-      for (const label of labels) {
-        samples.push({block,shape,label,n:smoke && shape!=='boundary' ? 5 : n,size})
-      }
-    }
-  }
-  return samples
+  return ['prose','normalized'].map(label=>({
+    block:0,label,shape:'boundary',n:smoke ? 5 : 65,size:16384,
+  }))
 }
 
 export function fixture(shape,n,size) {

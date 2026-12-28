@@ -23,7 +23,15 @@
 <signal name="blocked" label="长任务超过 50 毫秒部分的总时长（毫秒）" better="lower" />
 <signal name="longTasks" label="主线程长任务数" better="lower" />
 <signal name="longest" label="最长任务（毫秒）" better="lower" />
+<signal name="LayoutDuration" label="布局（毫秒）" />
+<signal name="RecalcStyleDuration" label="样式计算（毫秒）" />
+<signal name="ScriptDuration" label="脚本（毫秒）" />
+<signal name="TaskDuration" label="任务（毫秒）" />
+<signal name="gap" label="距滚动底部（像素）" />
+<signal name="below" label="末字底缘相对视口底缘（像素）" />
+<signal name="endDelay" label="全文后观察时长（毫秒）" />
+<signal name="settledVisible" label="结束后单次可见" />
 <view headline="verified">
-  <text>每种文本、每个版本 6 次，按文本结构配对。每次核对 DOM、存储及完成状态。末字在全文出现后 3 秒内未连续两帧位于视口且无遮挡，记为未见，耗时留空。无逐帧消息监听。</text>
-  <table name="render" title="同一后端的前端对照" columns="index block shape label n size stableVisible stableTail sendToStable sendToLast tail first p95gap updates longTasks blocked longest down up emit startup last markerRTT correct" last="60" />
+  <text>每版一次超长文本诊断，先测纯文本优化版。每次核对 DOM、存储及完成状态。末字在全文出现后 3 秒内未连续两帧位于视口且无遮挡，记为未见，耗时留空。无逐帧消息监听。</text>
+  <table name="render" title="同一后端的前端对照" columns="index block shape label n size stableVisible settledVisible LayoutDuration RecalcStyleDuration ScriptDuration TaskDuration gap below endDelay stableTail sendToStable sendToLast tail first p95gap updates longTasks blocked longest down up emit startup last markerRTT correct" last="2" />
 </view>

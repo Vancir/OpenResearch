@@ -98,7 +98,11 @@ async function sample(orx,peer,projectId,index,{block,shape,label,n,size}){
   await page.getByText(ready+' for measurement.',{exact:true}).waitFor()
   await page.getByRole('button',{name:'Stop',exact:true}).waitFor({state:'hidden'})
   checkTransport()
+  const cdp=await page.context().newCDPSession(page)
+  await cdp.send('Performance.enable')
+  const snapshot=async()=>Object.fromEntries((await cdp.send('Performance.getMetrics')).metrics.map(({name,value})=>[name,value]))
   const before=traffic()
+  const initial=await snapshot()
   const sendTime=await page.evaluate(()=>performance.now())
   await orx.api(url+'/message',{text:token})
   await agent.reached(gate(0))
@@ -113,8 +117,16 @@ async function sample(orx,peer,projectId,index,{block,shape,label,n,size}){
    if(i<n-1)await delay(10)
   }
   const emit=performance.now()-t
+  console.log('Released',label,n,'chunks in',emit,'ms')
 
   await page.waitForFunction(()=>window.measure.finished,null,{timeout:120000})
+  const final=await snapshot()
+  const costs={}
+  for(const key of ['LayoutDuration','RecalcStyleDuration','ScriptDuration','TaskDuration']){
+   const ms=(final[key]-initial[key])*1000
+   assert(Number.isFinite(ms)&&ms>=0,key)
+   costs[key]=ms
+  }
   const marks=await page.evaluate(()=>window.measure)
   assert(!marks.regressed,'reply shrank')
   assert(await page.evaluate(checkReply,expected),'rendered text or format')
@@ -122,6 +134,9 @@ async function sample(orx,peer,projectId,index,{block,shape,label,n,size}){
   assert(await page.evaluate(checkReply,expected),'final text or format')
   await delay(150)
   checkTransport()
+  const settled=await page.evaluate(()=>window.inspectEnd())
+  assert(marks.geometry && settled.geometry,'No final glyph bounds')
+  console.log('END',JSON.stringify({label,costs,geometry:marks.geometry,settled,consecutive:marks.consecutive,endDelay:marks.endDelay}))
   const after=traffic()
   const down=after.down-before.down,up=after.up-before.up
   assert(down>0&&up>0)
@@ -138,6 +153,7 @@ async function sample(orx,peer,projectId,index,{block,shape,label,n,size}){
   const {stable,longTasks,blocked,longest}=marks
   Object.assign(timing,{stableVisible:Number(stable!=null),longTasks,blocked,longest})
   if(stable!=null)Object.assign(timing,{stableTail:stable-emit,sendToStable:startup+stable})
+  Object.assign(timing,costs,{gap:marks.geometry.gap,below:marks.geometry.below,endDelay:marks.endDelay,settledVisible:Number(settled.visible)})
   report({row:'render',m:timing})
   report({step:++verified,m:{verified}})
  }finally{
