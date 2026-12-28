@@ -68,7 +68,8 @@ pub trait ChatTables: Send + Sync {
         store: &Store,
         project_id: &str,
     ) -> Result<Vec<StoredChatSession>>;
-    fn list_chat_session_project_ids(&self, store: &Store) -> Result<Vec<(String, String)>>;
+    fn active_agent_counts(&self, store: &Store, busy: &[String])
+        -> Result<HashMap<String, usize>>;
     fn chat_worktree_owner(&self, store: &Store, id: &str) -> Result<String>;
     fn chat_project_move(&self, store: &Store, session_id: &str)
         -> Result<Option<ChatProjectMove>>;

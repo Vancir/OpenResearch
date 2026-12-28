@@ -180,22 +180,11 @@ impl Command for ListProjectActivity {
     type Cx = Cx;
 
     async fn handle(cx: Cx, (): (), (): ()) -> std::result::Result<ProjectActivityList, ApiError> {
-        let busy: HashSet<String> = (cx.wiring.busy_sessions)().await.into_iter().collect();
+        let busy = (cx.wiring.busy_sessions)().await;
         let owners = cx.wiring.owners;
         tokio::task::spawn_blocking(move || -> Result<ProjectActivityList> {
             let store = Store::open()?;
-            let chats = owners.chats;
-            let mut active_agents = HashMap::<String, usize>::new();
-            for (session_id, project_id) in chats.list_chat_session_project_ids(&store)? {
-                if busy.contains(&session_id)
-                    && chats
-                        .get_chat_session(&store, &session_id)?
-                        .is_some_and(|session| session.side_parent_session_id.is_none())
-                    && chats.delegation(&store, &session_id)?.parent.is_none()
-                {
-                    *active_agents.entry(project_id).or_default() += 1;
-                }
-            }
+            let active_agents = owners.chats.active_agent_counts(&store, &busy)?;
             let activity = ProjectsDb(&store)
                 .list_project_activity_summaries(owners)?
                 .into_iter()

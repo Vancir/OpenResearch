@@ -1,4 +1,41 @@
+import type { ProjectActivityList } from '../../ui/src/api.gen.ts'
 import { chatState, expect, send, test } from '../src/test.ts'
+
+test('project activity counts busy chats once and excludes delegated work', async ({ project, agent, orx }) => {
+  const active = async () => {
+    const { activity } = await orx.api<ProjectActivityList>('/api/projects/activity')
+    return activity.find((row) => row.projectId === project.id)?.activeAgents
+  }
+  agent.script('Review results.', [
+    { delegate: { task: 'Check data.', worktree: 'own' } },
+    { hold: 'parent' },
+    { delegate: { task: 'Draft report.', worktree: 'own', notify: false } },
+    { hold: 'report-started' },
+    { say: 'Reviewed.' },
+  ])
+  agent.script('Check data.', [{ hold: 'child' }, { say: 'Checked.' }])
+  agent.script('Checked.', [{ hold: 'follow-up' }, { say: 'Confirmed.' }])
+  agent.script('Draft report.', [{ hold: 'report' }, { say: 'Drafted.' }])
+  expect(await active()).toBe(0)
+  const { session } = await orx.api<{ session: { id: string } }>('/api/chat/sessions', { projectId: project.id })
+  await orx.api(`/api/chat/sessions/${session.id}/message`, { text: 'Review results.' })
+  await agent.reached('parent')
+  await agent.reached('child')
+  expect(await active()).toBe(1)
+  agent.release('parent')
+  await agent.reached('report')
+  await agent.reached('report-started')
+  expect(await active()).toBe(2)
+  agent.release('report')
+  await expect.poll(active).toBe(1)
+  agent.release('report-started')
+  await expect.poll(active).toBe(0)
+  agent.release('child')
+  await agent.reached('follow-up')
+  expect(await active()).toBe(1)
+  agent.release('follow-up')
+  await expect.poll(active).toBe(0)
+})
 
 test('chats an agent starts at the same time in its own worktree all answer', async ({ page, project, agent, orx }) => {
   const tasks = Array.from({ length: 16 }, (_, index) => ({ task: `Check split number ${index + 1}.`, notify: false }))
