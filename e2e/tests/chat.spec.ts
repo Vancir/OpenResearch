@@ -559,6 +559,68 @@ test('a streamed paragraph becomes a formatted list as the reply grows', async (
   await check()
 })
 
+test('an unfinished emphasis loses its predicted closing delimiter when streaming ends', async ({ page, project, agent }) => {
+  const prompt = 'Show the measurements.'
+  agent.script(prompt, [
+    { say: '**Confirmed** results\n\nStill **preliminary' },
+    { hold: 'last-words' },
+  ])
+  await project.open(page)
+  await send(page, prompt)
+  const reply = page.locator('.chat-thread .md').filter({ hasText: 'Confirmed results' })
+  await agent.reached('last-words')
+  try {
+    await expect(reply.locator('strong')).toHaveText(['Confirmed', 'preliminary'])
+  } finally {
+    agent.release('last-words')
+  }
+  const check = async () => {
+    await expect(reply.locator('strong')).toHaveText(['Confirmed'])
+    await expect(reply.locator('p').last()).toHaveText('Still **preliminary')
+  }
+  await expect(page.getByRole('button', { name: 'Stop', exact: true })).toBeHidden()
+  await check()
+  await page.reload()
+  await check()
+})
+
+test('finishing a streamed reply removes predicted formatting and preserves resolved references', async ({ page, project, agent }) => {
+  const prompt = 'Report the preliminary measurements.'
+  agent.script(prompt, [
+    { say: 'Read the [report][source] first.\n\n**Confirmed** results' },
+    { hold: 'before-source' },
+    { say: '\n\n[source]: https://example.org/report\n\nStill **preliminary' },
+    { hold: 'before-finish' },
+  ])
+  await project.open(page)
+  await send(page, prompt)
+  const reply = page.locator('.chat-thread .md').filter({ hasText: 'Confirmed results' })
+  const link = reply.getByRole('link', { name: 'report' })
+  await agent.reached('before-source')
+  try {
+    await expect(reply).toContainText('[report][source]')
+    await expect(link).toHaveCount(0)
+  } finally {
+    agent.release('before-source')
+  }
+  await agent.reached('before-finish')
+  try {
+    await expect(link).toHaveAttribute('href', 'https://example.org/report')
+    await expect(reply.locator('strong')).toHaveText(['Confirmed', 'preliminary'])
+  } finally {
+    agent.release('before-finish')
+  }
+  const check = async () => {
+    await expect(link).toHaveAttribute('href', 'https://example.org/report')
+    await expect(reply.locator('strong')).toHaveText(['Confirmed'])
+    await expect(reply.locator('p').last()).toHaveText('Still **preliminary')
+  }
+  await expect(page.getByRole('button', { name: 'Stop', exact: true })).toBeHidden()
+  await check()
+  await page.reload()
+  await check()
+})
+
 test('project activity refreshes at reply boundaries while the text keeps streaming', async ({ page, project, agent }) => {
   await page.clock.install()
   let reads = 0
