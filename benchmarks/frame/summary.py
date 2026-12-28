@@ -10,9 +10,11 @@ arms = ('base', 'append')
 cases = [('short',24,2048), ('paragraph',320,1024), ('inline',320,1024)]
 smoke = '--smoke' in sys.argv[2:]
 blocks = 1 if smoke else 4
+assert [r['step'] for r in records if r.get('phase')=='setup']==list(range(13))
 sources = [line.split() for line in raw if line.startswith('INPUT ')]
 assert len(rows)==len(sources)
-assert len({s[4] for s in sources if s[2]=='paragraph'})==1
+assert all(len({s[4] for s in sources if s[2]==shape})==1 for shape,_,_ in cases)
+assert len({s[4] for s in sources})==len(cases)
 assert len(rows) == len(cases)*len(arms)*blocks
 assert [r['m']['verified'] for r in records if 'verified' in r.get('m',{})] == list(range(1,len(rows)+1))
 for i, row in enumerate(rows):
@@ -28,18 +30,24 @@ for i, row in enumerate(rows):
     assert int(spaces)==0 and min(row['down'],row['up'])>0
     assert digest==sources[i//2*2][4]
     assert ('stableTail' in row) == ('sendToStable' in row) == bool(row['stableVisible'])
-    assert row['stableVisible'] in (0,1) and min(row['layoutMs'],row['scriptMs'],row['replacements'])>=0
+    row['sendToFirst']=row['startup']+row['first']
+    if row['stableVisible']:
+        assert row['sendToStable']>=row['sendToLast']>=row['sendToFirst']
+        assert abs(row['sendToStable']-row['startup']-row['emit']-row['stableTail'])<0.001
+        row['tailLower']=max(0,row['stableTail']-row['markerRTT'])
+    assert row['stableVisible'] in (0,1) and min(row['loadStart'],row['loadEnd'],row['layoutMs'],row['scriptMs'],row['replacements'])>=0
 
 print('Verified',len(rows),'replies in',blocks,'blocks')
 for shape,_,_ in cases:
     a,b = [[r for r in rows if r['label']==arm and r['shape']==shape] for arm in arms]
     print(shape,'visible by arm',*[sum(r['stableVisible'] for r in cell) for cell in (a,b)],'of',blocks)
-    print('metric base append paired_ratio wins pairs')
-    for key in ('sendToStable','stableTail','down','up','first','p95gap','updates','blocked','longTasks','longest','startup','sendToLast','tail','emit','markerRTT','layoutMs','scriptMs','replacements'):
+    print('metric base append paired_ratio base_higher pairs block_ratios')
+    for key in ('sendToStable','stableTail','tailLower','sendToFirst','down','up','first','p95gap','updates','blocked','longTasks','longest','startup','sendToLast','tail','emit','markerRTT','layoutMs','scriptMs','replacements','loadStart','loadEnd'):
         pairs = [(x[key],y[key]) for x,y in zip(a,b,strict=True) if key in x and key in y]
         if not pairs:
             print(key,'unavailable')
             continue
         ratios = [x/y for x,y in pairs if min(x,y)>0]
         ratio = round(median(ratios),3) if len(ratios)==len(pairs) else 'n/a'
-        print(key,*(round(median(col),2) for col in zip(*pairs)),ratio,sum(x>y for x,y in pairs),len(pairs))
+        print(key,*(round(median(col),2) for col in zip(*pairs)),ratio,sum(x>y for x,y in pairs),len(pairs),
+              [round(x[key]/y[key],3) if min(x.get(key,0),y.get(key,0))>0 else None for x,y in zip(a,b,strict=True)])

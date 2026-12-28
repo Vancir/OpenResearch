@@ -1,9 +1,9 @@
 {
-  "plan":[{"phase":"setup","of":2,"unit":"environments"},{"phase":"measure","of":24,"unit":"replies"}],
+  "plan":[{"phase":"setup","of":12,"unit":"checks"},{"phase":"measure","of":24,"unit":"replies"}],
   "brief":{
     "question":"How much does the integrated streaming and rendering candidate improve user latency versus the original P4 build?",
     "healthy":"Two local release stacks, simulated SSH and Chromium. Four paired blocks per shape. Short, long plain and long inline-code replies. Check WebSocket, final DOM, code element and stored source.",
-    "noise":"Each long base reply can take over a minute after release. DRAIN records show cumulative tunnel bytes at 30 second intervals. Emission includes 319 delays of at least 10 ms. The count advances on validation. Closing may take another minute.",
+    "noise":"LOAD checks can take four minutes before timing. Each long base reply can take over a minute after release. DRAIN records show cumulative tunnel bytes at 30 second intervals. Emission includes 319 delays of at least 10 ms. The count advances on validation. Closing may take another minute.",
     "worth_a_flag":"Agent timeout, absent DRAIN logging during an extended wait after RELEASED, incorrect bundle, shrinking reply, wrong code markup, lost socket or missing two-frame visibility."
   }
 }
