@@ -24,6 +24,8 @@ cat "$pin/services.sha256"
 progress 1
 cmp "$pin/variants.sha256" "$P4_VARIANTS/variants.sha256"
 (cd "$P4_VARIANTS" && sha256sum --strict -c "$pin/variants.sha256")
+(cd "$P4_VARIANTS" && LC_ALL=C find base integrated -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum) | tee "$work/assets.sha256"
+cmp "$pin/assets.sha256" "$work/assets.sha256"
 cat "$pin/variants.sha256"
 progress 2
 cmp e2e/pnpm-lock.yaml "$cache/src/e2e/pnpm-lock.yaml"
