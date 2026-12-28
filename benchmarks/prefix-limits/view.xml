@@ -1,0 +1,20 @@
+<signal name="verified" label="通过校验的场景" />
+<signal name="name" label="场景" />
+<signal name="count" label="并发会话" />
+<signal name="blocks" label="每会话块数" />
+<signal name="size" label="每块字节" />
+<signal name="prefixes" label="请求增量" />
+<signal name="frames" label="回复帧数" />
+<signal name="full" label="全文帧数" />
+<signal name="appends" label="增量帧数" />
+<signal name="unique" label="最终正文总字节" />
+<signal name="body" label="传输正文总字节" better="lower" />
+<signal name="wire" label="回复帧 JSON 总字节" better="lower" />
+<signal name="completion" label="完成帧正文字节" better="lower" />
+<signal name="firstRepeat" label="首次重复全文的轮次" />
+<signal name="amplification" label="正文传输放大倍数" better="lower" />
+<signal name="correct" label="内容及存储一致" />
+<view headline="verified">
+  <text>每轮按固定次序放行各会话的一块文本，末轮单独放行完成帧。第 0 轮表示未重复全文。字节数仅计助手消息，不含其他事件和协议头。为确保顺序，每块都等待确认，耗时不用于性能比较。</text>
+  <table name="wire" title="缓存边界与回复帧字节" columns="name count blocks size prefixes unique body amplification wire frames full appends firstRepeat completion correct" last="8" />
+</view>

@@ -1,0 +1,9 @@
+{
+  "plan":[{"phase":"setup","of":3,"unit":"checks"},{"phase":"measure","of":1222,"unit":"frames"}],
+  "brief":{
+    "question":"How much UTF-8 body data is repeated when a streaming reply or a group of active sessions exceeds the shared prefix cache?",
+    "healthy":"One local release service. Eight cases with fresh subscriptions. Each chunk waits on its WebSocket frame. HELD counts agents reaching their barriers before the next batch of frames.",
+    "noise":"8 and 9 session setup phases may be slow. Full snapshots outside the cache are valid. This is a byte and content check, not a timing comparison.",
+    "worth_a_flag":"Unexpected body, missing completion, out-of-order session, timeout at a gate, socket resync or mismatched stored content."
+  }
+}
