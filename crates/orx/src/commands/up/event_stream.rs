@@ -406,6 +406,13 @@ fn message_frame(
 }
 
 fn tagged(event: &UiEvent) -> Option<TaggedEvent> {
+    if let UiEvent::ChatMessage {
+        session_id,
+        message,
+    } = event
+    {
+        return message_frame(session_id, message, "chat.message", None);
+    }
     match serde_json::to_string(event).and_then(|event| serde_json::from_str(&event)) {
         Ok(tagged) => Some(tagged),
         Err(error) => {
