@@ -1,0 +1,13 @@
+<signal name="ms" label="请求至读取 JSON（毫秒）" better="lower" />
+<signal name="block" label="区组" />
+<signal name="shape" label="查询" />
+<signal name="order" label="执行顺序" />
+<signal name="label" label="构建" />
+<signal name="hits" label="命中数" />
+<signal name="load" label="每核一分钟负载" />
+<signal name="verified" label="校验通过的请求" />
+<signal name="size" label="活跃分支消息数" />
+<view>
+  <text>两个发布版轮换读取同一测试会话。每轮重启后先预热，随后对每种查询取三次回环 HTTP 请求的中位数，含解析 JSON。按区组配对，单独比较分支最新、最早、旁支、未命中和两页近期消息。</text>
+  <table name="search" title="深历史搜索" columns="block label order size shape ms hits load" last="192" />
+</view>

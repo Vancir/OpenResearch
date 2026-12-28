@@ -1,0 +1,9 @@
+{
+  "plan":[{"phase":"build","of":6},{"phase":"seed","of":2082,"unit":"messages"},{"phase":"measure","of":192,"unit":"triples"}],
+  "brief":{
+    "question":"Do the integrated search changes improve recent results without regressing deep or inactive hits?",
+    "healthy":"Release build with milestones after turns, chats and orx. Seed through isolated shell messages. At 2082 saved messages, run 8 pairs of restarts, confirm each response and control the order.",
+    "noise":"Build can stay at 4/6 for minutes during release linking. Each restart and warm-up occurs before timed requests.",
+    "worth_a_flag":"Invalid parent relationships, changed branch membership, missing hits, cursor drift, timeout or build failure."
+  }
+}
