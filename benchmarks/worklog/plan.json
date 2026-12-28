@@ -1,0 +1,12 @@
+{
+  "plan": [
+    {"phase":"setup","of":6,"unit":"checks"},
+    {"phase":"measure","of":36,"unit":"opens"}
+  ],
+  "brief": {
+    "question":"Does grouping without repeated scans shorten the first expansion of saved research reports?",
+    "healthy":"One local isolated service. A simulated Claude writes 2, 64 and 256 distinct reports, revising the first one in each case. Then Chromium opens fresh pages in six balanced blocks and checks every title, line count and part anchor.",
+    "noise":"The 220 ms disclosure animation is included in stable time. The 256 item seed precedes the timed stage. No network or model inference.",
+    "worth_a_flag":"Mismatched input or bundle, unfinished seed, incorrect cards, invisible report, unstable expansion or changed history."
+  }
+}

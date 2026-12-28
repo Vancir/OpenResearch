@@ -1,0 +1,16 @@
+<signal name="verified" label="已验证的展开次数" />
+<signal name="block" label="区组" />
+<signal name="label" label="前端" />
+<signal name="count" label="报告数" />
+<signal name="correct" label="内容一致" />
+<signal name="clickDispatch" label="点击派发（毫秒）" better="lower" />
+<signal name="attached" label="卡片进入 DOM（毫秒）" better="lower" />
+<signal name="firstHit" label="首个卡片中心可点击（毫秒）" better="lower" />
+<signal name="stable" label="展开动画结束后连续两帧可点击（毫秒）" better="lower" />
+<signal name="scriptMs" label="主线程脚本（毫秒）" better="lower" />
+<signal name="layoutMs" label="布局（毫秒）" better="lower" />
+<signal name="load" label="主机一分钟负载" />
+<view headline="verified">
+  <text>同一组已保存的报告，每个前端以新页面首次展开。稳定时间包含展开动画。点击命中按几何判定。</text>
+  <table name="opening" title="工作记录展开" columns="block count label correct attached firstHit stable clickDispatch scriptMs layoutMs load" last="36" />
+</view>
