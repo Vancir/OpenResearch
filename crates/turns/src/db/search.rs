@@ -1,6 +1,8 @@
 use super::schema::{chat_messages as m, turn_sessions};
 use diesel::prelude::*;
 use diesel::sql_types::{Bool, Text};
+use std::borrow::Cow;
+use std::cell::LazyCell;
 use std::collections::{HashMap, HashSet};
 use store::Store;
 use store_sql::{fragment, Fragment};
@@ -188,11 +190,16 @@ pub fn search_messages(store: &Store, query: MessageSearch) -> Result<MessageHit
                     chat_search_parts::spawn_part_id,
                 ))
                 .load(conn)?;
-            let text = parts
-                .iter()
-                .map(|part| part.text.as_str())
-                .collect::<Vec<_>>()
-                .join("\n");
+            let text = LazyCell::new(|| match parts.as_slice() {
+                [part] => Cow::Borrowed(part.text.as_str()),
+                _ => Cow::Owned(
+                    parts
+                        .iter()
+                        .map(|part| part.text.as_str())
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                ),
+            });
             if parts.is_empty() || scan || unindexed || indexed_terms.len() != query.terms.len() {
                 let lower = text.to_lowercase();
                 if !lowered.iter().all(|term| lower.contains(term)) {
@@ -252,7 +259,7 @@ pub fn search_messages(store: &Store, query: MessageSearch) -> Result<MessageHit
             page.hits.push(MessageHit {
                 on_active_branch: branches[&row.session_id].contains(&row.id),
                 snippet: snippet(
-                    target.map_or(text.as_str(), |part| part.text.as_str()),
+                    target.map_or_else(|| text.as_ref(), |part| part.text.as_str()),
                     &lowered,
                 ),
                 part_id: target.and_then(|part| part.part_id.clone()),
@@ -271,35 +278,61 @@ pub fn search_messages(store: &Store, query: MessageSearch) -> Result<MessageHit
 }
 
 fn snippet(text: &str, terms: &[String]) -> String {
-    let chars: Vec<_> = text.chars().collect();
-    let mut lower = String::new();
-    let mut source = Vec::new();
-    for (index, ch) in chars.iter().enumerate() {
-        let folded = ch.to_lowercase().to_string();
-        source.extend(std::iter::repeat_n(index, folded.len()));
-        lower.push_str(&folded);
-    }
-    let mut anchor = None;
+    let ascii = text.is_ascii();
+    let lower = if ascii {
+        text.to_ascii_lowercase()
+    } else {
+        let mut lower = String::with_capacity(text.len());
+        lower.extend(text.chars().flat_map(char::to_lowercase));
+        lower
+    };
+    let mut fewest = usize::MAX;
+    let mut anchor = 0..0;
     for term in terms {
         let mut matches = lower.match_indices(term.as_str());
         if let Some((start, matched)) = matches.next() {
-            let count = matches.count() + 1;
-            if anchor.is_none_or(|(fewest, _, _)| count < fewest) {
-                anchor = Some((count, source[start], source[start + matched.len() - 1] + 1));
+            let count = if terms.len() == 1 {
+                1
+            } else {
+                matches.count() + 1
+            };
+            if count < fewest {
+                anchor = start..start + matched.len();
+                fewest = count;
+                if count == 1 {
+                    break;
+                }
             }
         }
     }
-    let start = anchor.map_or(0, |(_, start, _)| start.saturating_sub(60));
-    let end = (start + 240)
-        .max(anchor.map_or(0, |(_, _, end)| end))
-        .min(chars.len());
-    let mut snippet = String::new();
+    if !ascii && !anchor.is_empty() {
+        anchor = source_chars(text, anchor);
+    }
+    let start = anchor.start.saturating_sub(60);
+    let end = (start + 240).max(anchor.end);
+    let mut snippet = String::with_capacity(text.len().min(end - start) + 6);
     if start > 0 {
         snippet.push('…');
     }
-    snippet.extend(&chars[start..end]);
-    if end < chars.len() {
+    let mut chars = text.chars().skip(start);
+    snippet.extend(chars.by_ref().take(end - start));
+    if chars.next().is_some() {
         snippet.push('…');
     }
     snippet
+}
+
+fn source_chars(text: &str, folded: std::ops::Range<usize>) -> std::ops::Range<usize> {
+    let mut offset = 0;
+    let mut start = 0;
+    for (index, ch) in text.chars().enumerate() {
+        if offset <= folded.start {
+            start = index;
+        }
+        offset += ch.to_lowercase().map(char::len_utf8).sum::<usize>();
+        if offset >= folded.end {
+            return start..index + 1;
+        }
+    }
+    unreachable!("match lies within the lowercased text")
 }
