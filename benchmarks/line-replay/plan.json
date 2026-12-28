@@ -1,0 +1,9 @@
+{
+  "plan":[{"phase":"prepare","of":2,"unit":"checks"},{"phase":"measure","of":48,"unit":"pairs"}],
+  "brief":{
+    "question":"Does one-pass line decoding improve fragmented responses without penalizing short records?",
+    "healthy":"Compile two hash-checked readers and verify decoded lines and resume offsets. Run eight profiles with warmup and six pairs in alternating order.",
+    "noise":"Short calls can vary with scheduling. Isolated decoding only, not real pipe or UI time.",
+    "worth_a_flag":"Source mismatch, offset mismatch, changed decoded output or panic."
+  }
+}

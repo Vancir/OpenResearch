@@ -1,0 +1,70 @@
+diff --git a/crates/keep/src/lib.rs b/crates/keep/src/lib.rs
+index cb43ad45..1ac921f5 100644
+--- a/crates/keep/src/lib.rs
++++ b/crates/keep/src/lib.rs
+@@ -914,2 +913,0 @@ impl KeptStdout {
+-            start: 0,
+-            scanned: 0,
+@@ -964,2 +961,0 @@ pub struct KeptLines {
+-    start: usize,
+-    scanned: usize,
+@@ -987,4 +983,4 @@ impl KeptLines {
+-            let unread = &self.pending[self.start..];
+-            if self.pending_start < self.skip && !unread.is_empty() {
+-                let dropped = ((self.skip - self.pending_start) as usize).min(unread.len());
+-                if self.pending_start + dropped as u64 == self.skip && unread[dropped - 1] != b'\n'
++            if self.pending_start < self.skip && !self.pending.is_empty() {
++                let dropped = ((self.skip - self.pending_start) as usize).min(self.pending.len());
++                if self.pending_start + dropped as u64 == self.skip
++                    && self.pending[dropped - 1] != b'\n'
+@@ -997,2 +993 @@ impl KeptLines {
+-                self.start += dropped;
+-                self.scanned = self.scanned.max(self.start);
++                self.pending.drain(..dropped);
+@@ -1002,9 +997,7 @@ impl KeptLines {
+-                if let Some(index) = self.pending[self.scanned..]
+-                    .iter()
+-                    .position(|byte| *byte == b'\n')
+-                {
+-                    let end = self.scanned + index;
+-                    let line = &self.pending[self.start..end];
+-                    self.pending_start += (line.len() + 1) as u64;
+-                    self.start = end + 1;
+-                    self.scanned = self.start;
++                if let Some(newline) = self.pending.iter().position(|byte| *byte == b'\n') {
++                    let mut line: Vec<u8> = self.pending.drain(..=newline).collect();
++                    self.pending_start += line.len() as u64;
++                    line.pop();
++                    if line.last() == Some(&b'\r') {
++                        line.pop();
++                    }
+@@ -1012,2 +1005 @@ impl KeptLines {
+-                        String::from_utf8_lossy(line.strip_suffix(b"\r").unwrap_or(line))
+-                            .into_owned(),
++                        String::from_utf8_lossy(&line).into_owned(),
+@@ -1017 +1008,0 @@ impl KeptLines {
+-                self.scanned = self.pending.len();
+@@ -1021 +1012 @@ impl KeptLines {
+-                    if self.start == self.pending.len() {
++                    if self.pending.is_empty() {
+@@ -1023,6 +1013,0 @@ impl KeptLines {
+-                        self.pending = bytes;
+-                        self.scanned = 0;
+-                    } else {
+-                        self.pending.drain(..self.start);
+-                        self.scanned -= self.start;
+-                        self.pending.extend_from_slice(&bytes);
+@@ -1030 +1015 @@ impl KeptLines {
+-                    self.start = 0;
++                    self.pending.extend_from_slice(&bytes);
+@@ -1032 +1017 @@ impl KeptLines {
+-                None if self.start == self.pending.len() || self.pending_start < self.skip => {
++                None if self.pending.is_empty() || self.pending_start < self.skip => {
+@@ -1036 +1021 @@ impl KeptLines {
+-                    let line = &self.pending[self.start..];
++                    let line = std::mem::take(&mut self.pending);
+@@ -1038 +1022,0 @@ impl KeptLines {
+-                    self.start = self.pending.len();
+@@ -1040 +1024 @@ impl KeptLines {
+-                        String::from_utf8_lossy(line).into_owned(),
++                        String::from_utf8_lossy(&line).into_owned(),
