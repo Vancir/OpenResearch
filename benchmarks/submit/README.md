@@ -1,0 +1,9 @@
+# Explicit chat search
+
+Compare the cached Linux integrated UI (29e21f6c) and the Enter change (ca773edc) against the same pinned immediate server. Their UI sources differ only in ChatSearch.tsx. The run checks the original asset tree and binary hashes, applies the locked package patch in a private copy and builds one new bundle. The shared backend deliberately excludes newer server search optimizations to isolate the UI change.
+
+Use 12 adjacent pairs per scenario. Rotate scenario order and alternate UI order, six pairs per order per scenario. Load a fresh Chromium context before each observation. Each pair searches the same session and known part. All times use performance.now in the page. Input is one keyboard insertion, followed immediately by Enter for submitted queries. For the typing control, leave the dropdown open. The API time ends at response headers. Browser routing serves only the UI locally. It disables HTTP caching for both arms. The database and server can be warm.
+
+The primary endpoint is Enter to the second consecutive animation frame with the exact expected highlight at a stable position and hit-testable in its message part. The control endpoint is last input to a visible highlighted dropdown option. Validate the single response, the active branch, session and part. Count duplicate requests through another 110 ms after visibility. A failed check aborts the run and disqualifies the comparison.
+
+Report median paired savings and nearest-rank P95 per arm. Aim for at least 20% lower P95 in both submitted cases and no more than 5% slower median for typing. P95 at 12 observations is the sample maximum. Report ordering and spread before interpreting tail changes. The 98-message Chinese history and the two-message English history test different paths, so comparing them cannot isolate the effect of language. No cold startup, WAN, agent generation, overall product or standalone server gain is inferred.

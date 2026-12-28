@@ -1,0 +1,9 @@
+{
+ "plan":[{"phase":"verify","of":5},{"phase":"build","of":4},{"phase":"seed","of":97},{"phase":"measure","of":72,"unit":"searches"}],
+ "brief":{
+   "question":"Does explicit submission reduce Enter to visible chat highlight while passive input retains its debounce?",
+   "healthy":"Vite compiles one bundle with a cached Linux backend. Transform counts advance before chunk rendering. Each of 72 pages verifies one request, the active part and the same visible range for two frames.",
+   "noise":"Rendering and compression may take minutes on the shared host. Typing has no Enter event.",
+   "worth_a_flag":"Build errors, duplicate requests, wrong hits or highlight timeouts."
+ }
+}

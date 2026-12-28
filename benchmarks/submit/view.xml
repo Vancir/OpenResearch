@@ -1,0 +1,17 @@
+<signal name="modules" label="已转换模块" />
+<signal name="verified" label="已验证搜索" />
+<signal name="block" label="区组" />
+<signal name="order" label="顺序" />
+<signal name="label" label="前端" />
+<signal name="shape" label="场景" />
+<signal name="load" label="每核负载" />
+<signal name="input" label="输入至可见（毫秒）" better="lower" />
+<signal name="dispatch" label="输入至请求（毫秒）" />
+<signal name="api" label="请求至响应头（毫秒）" />
+<signal name="requests" label="查询请求数" />
+<signal name="enter" label="提交至可见（毫秒）" />
+<signal name="gap" label="输入至提交（毫秒）" />
+<view>
+  <text>同一发布版后端，对比旧前端与即时提交。最近英文消息与较早中文消息要求正确正文高亮连续两帧可见。只输入时检查下拉选项。</text>
+  <table name="search" title="搜索交互耗时" columns="block order label shape load input dispatch api requests enter gap" last="72" />
+</view>
