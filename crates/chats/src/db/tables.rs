@@ -121,8 +121,24 @@ impl store::ChatTables for ChatTables {
         store.list_chat_sessions_by_project(project_id)
     }
 
-    fn list_chat_session_project_ids(&self, store: &Store) -> Result<Vec<(String, String)>> {
-        store.list_chat_session_project_ids()
+    fn active_agent_counts(
+        &self,
+        store: &Store,
+        busy: &[String],
+    ) -> Result<HashMap<String, usize>> {
+        let mut counts = HashMap::new();
+        for ids in busy.chunks(512) {
+            let projects = chat_sessions::table
+                .filter(chat_sessions::id.eq_any(ids))
+                .filter(chat_sessions::side_parent_session_id.is_null())
+                .filter(chat_sessions::delegate_parent_id.is_null())
+                .select(chat_sessions::project_id)
+                .load::<String>(&mut *store.conn())?;
+            for project in projects {
+                *counts.entry(project).or_default() += 1;
+            }
+        }
+        Ok(counts)
     }
 
     fn chat_worktree_owner(&self, store: &Store, id: &str) -> Result<String> {
@@ -337,8 +353,6 @@ pub(crate) trait ChatStore {
 
     fn list_chat_sessions_by_project(&self, project_id: &str) -> Result<Vec<StoredChatSession>>;
 
-    fn list_chat_session_project_ids(&self) -> Result<Vec<(String, String)>>;
-
     fn chat_worktree_owner(&self, id: &str) -> Result<String>;
 
     fn chat_project_move(&self, session_id: &str) -> Result<Option<ChatProjectMove>>;
@@ -364,12 +378,6 @@ impl ChatStore for Store {
                 .order(chat_sessions::updated_at.desc())
                 .select(ChatRow::as_select()),
         )
-    }
-
-    fn list_chat_session_project_ids(&self) -> Result<Vec<(String, String)>> {
-        Ok(chat_sessions::table
-            .select((chat_sessions::id, chat_sessions::project_id))
-            .load(&mut *self.conn())?)
     }
 
     fn chat_worktree_owner(&self, id: &str) -> Result<String> {
