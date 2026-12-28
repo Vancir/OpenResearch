@@ -1,0 +1,15 @@
+<signal name="case" label="分块场景" />
+<signal name="round" label="配对轮次" />
+<signal name="width" label="每行字节" />
+<signal name="chunk" label="输入块字节" />
+<signal name="bytes" label="合计字节" />
+<signal name="oldMs" label="原读取器（毫秒）" better="lower" />
+<signal name="scalarMs" label="单遍逐字节（毫秒）" better="lower" />
+<signal name="vsScalar" label="相对逐字节扫描" better="higher" />
+<signal name="order" label="顺序" />
+<signal name="newMs" label="标准库查找（毫秒）" better="lower" />
+<signal name="ratio" label="读取加速倍数" better="higher" />
+<view headline="verified">
+  <text>从三个版本中提取实际行读取器，按相同字节流回放。每组预热一次，六轮覆盖全部排列。逐行比较解码结果和字节偏移。耗时仅包含从内存分块读取并生成输出行。</text>
+  <table name="reader" title="行读取耗时" columns="case round width chunk bytes order oldMs scalarMs newMs ratio vsScalar" last="48" />
+</view>

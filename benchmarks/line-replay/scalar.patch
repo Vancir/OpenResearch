@@ -1,0 +1,22 @@
+diff --git b/crates/keep/src/lib.rs a/crates/keep/src/lib.rs
+index 36a9f3b3..cb43ad45 100644
+--- b/crates/keep/src/lib.rs
++++ a/crates/keep/src/lib.rs
+@@ -1002,6 +1002,9 @@ impl KeptLines {
+-                let mut unseen = &self.pending[self.scanned..];
+-                self.scanned += io::BufRead::skip_until(&mut unseen, b'\n')?;
+-                if self.scanned > self.start && self.pending[self.scanned - 1] == b'\n' {
+-                    let line = &self.pending[self.start..self.scanned - 1];
+-                    self.pending_start += (self.scanned - self.start) as u64;
+-                    self.start = self.scanned;
++                if let Some(index) = self.pending[self.scanned..]
++                    .iter()
++                    .position(|byte| *byte == b'\n')
++                {
++                    let end = self.scanned + index;
++                    let line = &self.pending[self.start..end];
++                    self.pending_start += (line.len() + 1) as u64;
++                    self.start = end + 1;
++                    self.scanned = self.start;
+@@ -1013,0 +1017 @@ impl KeptLines {
++                self.scanned = self.pending.len();

@@ -1,0 +1,9 @@
+{
+  "plan":[{"phase":"prepare","of":2,"unit":"checks"},{"phase":"measure","of":48,"unit":"triples"}],
+  "brief":{
+    "question":"Does standard library delimiter search improve fragmented responses without penalizing short records?",
+    "healthy":"Compile three hash-checked readers and verify decoded lines and resume offsets. Run eight profiles with warmup and all six reader orders.",
+    "noise":"Short calls can vary with scheduling. Isolated decoding only, not real pipe or UI time.",
+    "worth_a_flag":"Source mismatch, offset mismatch, changed decoded output or panic."
+  }
+}
