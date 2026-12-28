@@ -31,7 +31,7 @@ async function sample(orx,peer,projectId,label,index,n,size){
  agent.script(token,chunks.flatMap((say,i)=>[{hold:gate(i)},{say}]))
  const page=await browser.newPage()
  const errors=[]
- let bytes=0,appends=0,count=0,body='',done=false,ready=false,subscription
+ let connections=0,bytes=0,appends=0,count=0,body='',done=false,ready=false,subscription
  page.on('pageerror',err=>errors.push(String(err)))
  page.on('websocket',ws=>{
   if(!ws.url().endsWith('/api/events/ws'))return
@@ -43,7 +43,7 @@ async function sample(orx,peer,projectId,label,index,n,size){
    if(typeof payload!=='string')return
    const f=JSON.parse(payload)
    if(f.id!==subscription)return
-   if(f.type==='ready')ready=true
+   if(f.type==='ready'){ready=true;connections++}
    if(f.type==='down'||f.event==='resync.required')errors.push('resync')
    if(!['chat.message','chat.message.append'].includes(f.event))return
    const {sessionId,message}=f.data
@@ -81,7 +81,18 @@ async function sample(orx,peer,projectId,label,index,n,size){
    if(i<n-1)await delay(10)
   }
   const emit=performance.now()-t
-  await until(()=>done,'completion')
+  const progress=()=>({label,index,n,size,count,bytes,appends,connections,emit,body:body.length,done,errors:errors.slice(0,4)})
+  console.log('EMITTED',JSON.stringify(progress()))
+  try {
+   await until(()=>done,'completion')
+  }catch(error){
+   console.log('TIMEOUT',JSON.stringify(progress()))
+   const {messages}=await orx.api(url+'/history')
+   const last=messages.at(-1)
+   console.log('STORED',JSON.stringify({role:last.role,completed:last.completedAt!=null,bytes:last.parts.map(p=>p.text?.length),equal:last.parts.map(p=>p.text??'').join('')===full}))
+   console.log('DOM',JSON.stringify(await page.evaluate(()=>window.measure)))
+   throw error
+  }
   const received=performance.now()-t
   assert.equal(body===full,true,'complete wire text')
   await page.waitForFunction(()=>window.measure.last>0,null,{timeout:30000})
@@ -95,9 +106,10 @@ async function sample(orx,peer,projectId,label,index,n,size){
  }finally{await page.close()}
 }
 try{
- const labels=smoke?['candidate']:['base','candidate','candidate','base']
+ const failures=[]
+ const labels=smoke?['candidate']:['candidate','base','base','candidate']
  for(const [i,label] of labels.entries()){
-  const orx=await startOrx({agent,outside,binary:bin(label)})
+  const orx=await startOrx({agent,outside,binary:bin(label),env:{ORX_TEST_SPEEDUP:'1'}})
   try{
    await orx.onboard()
    const host='p4-'+i,home=orx.addRemote(host,{binary:bin(label)})
@@ -108,9 +120,10 @@ try{
    await orx.onboard(prefix)
    const {project}=await orx.api(prefix+'/api/projects',{name:'P4',path:join(home,'projects','p4'),createFolder:true,requireNewFolder:true,initializeGit:true})
    for(const [n,size] of smoke?[[8,1024]]:[[24,2048],[320,1024]])await sample(orx,{prefix,id},project.id,label,i,n,size)
-  }finally{await orx.close()}
+  }catch(e){console.log('FAIL',label,String(e).slice(0,200));failures.push(e)}finally{await orx.close()}
  }
  assert.deepEqual(agent.finish(),[])
+ if(failures.length)throw new AggregateError(failures,'incomplete measurements')
 }finally{
  clearTimeout(watch)
  await browser.close()
