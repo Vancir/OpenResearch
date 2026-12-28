@@ -6,6 +6,7 @@ export type Delegate = { task: string; model?: string; title?: string; review?: 
 export type Step = { say: string } | { think: string } | { plan: string } | { hold: string; onCancel?: 'exit'; tool?: true } | { run: string; detached?: true } | { shell: string } | { delegate: Delegate | Delegate[] } | { exit: number }
   | { permission: string; kind?: string; grant?: 'allow_once' | 'allow_always' | 'none' }
   | { permissionAfterReply: string }
+  | { writeReport: string; content: string }
   | { question: string; options: string[] }
   | { questions: { question: string; options: string[] }[] }
   | { usageLimit: 'fable' | 'credits' | 'both' | 'account' | 'weekly' | 'model' | 'unknown' }

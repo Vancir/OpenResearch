@@ -252,6 +252,11 @@ async function turn(uuid: string, text: string) {
       last = step.say
     } else if ('think' in step) stream('thinking', step.think)
     else if ('run' in step) await bash(step.run)
+    else if ('writeReport' in step) {
+      const id = `toolu_${nextId++}`
+      assistant([{ type: 'tool_use', id, name: 'Write', input: { file_path: step.writeReport, content: step.content } }])
+      toolResult(id, 'Written', false)
+    }
     else if ('permission' in step) await permission('Bash', { command: step.permission })
     else if ('delegate' in step) for (const request of [step.delegate].flat()) await delegate(request)
     else if ('plan' in step) await permission('ExitPlanMode', { plan: step.plan })

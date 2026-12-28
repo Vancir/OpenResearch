@@ -45,6 +45,32 @@ async function openClaude(orx: Orx, page: Page, name: string) {
   return project
 }
 
+test('report cards keep their order and anchors after a revision', async ({ page, agent, launchOrx }) => {
+  const orx = await launchOrx({ claude: true })
+  await openClaude(orx, page, 'report-edits')
+  agent.script('Write the reports.', [
+    { writeReport: 'artifacts/results.md', content: '# Draft' },
+    { writeReport: 'artifacts/method.md', content: '# Method\nProtocol' },
+    { writeReport: 'artifacts/results.md', content: '# Results\nA\nB\n' },
+    { say: 'Finished both reports.' },
+  ])
+  await send(page, 'Write the reports.')
+  await expect(page.getByText('Finished both reports.')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Stop', exact: true })).toBeHidden()
+  const edits = (await chatState(page)).messages.flatMap(message => message.parts).filter(part => part.type === 'tool')
+  expect(edits).toHaveLength(3)
+  await page.locator('[data-work-toggle]').click()
+  const cards = page.locator('.report-card')
+  await expect(cards).toHaveCount(2)
+  await expect(cards.first()).toContainText('Results')
+  await expect(cards.first()).toContainText('3 lines')
+  await expect(cards.last()).toContainText('Method')
+  await expect(cards.last()).toContainText('2 lines')
+  const anchors = (index: number) => cards.nth(index).locator('[data-part-id]').evaluateAll(nodes => nodes.map(node => node.getAttribute('data-part-id')))
+  expect(await anchors(0)).toEqual([edits[0]!.id, edits[2]!.id])
+  expect(await anchors(1)).toEqual([edits[1]!.id])
+})
+
 test('a Claude turn streams thinking, a command and text, and the next turn reuses the same process', async ({ page, agent, launchOrx }) => {
   const orx = await launchOrx({ claude: true })
   await openClaude(orx, page, 'claude-turn')
