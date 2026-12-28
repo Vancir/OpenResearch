@@ -328,8 +328,7 @@ impl Client {
     }
 
     pub fn set_native_id(&self, id: &str) -> Result<()> {
-        self.wire.owner.lock().unwrap()["state"]["native_id"] = json!(id);
-        self.wire.persist()?;
+        self.wire.set_owner_state("native_id", json!(id))?;
         *self.io.native_id.lock().unwrap() = Some(id.to_owned());
         Ok(())
     }

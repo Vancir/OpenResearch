@@ -103,11 +103,16 @@ impl State {
     }
 }
 
+struct Owner {
+    record: Value,
+    saved: bool,
+}
+
 pub struct Wire {
     pub keeper: KeptHandle,
     pub state: Mutex<State>,
     pub offset: std::sync::atomic::AtomicU64,
-    pub owner: Mutex<Value>,
+    owner: Mutex<Owner>,
     io: Arc<super::session::SessionIo>,
     pub(super) gate: Semaphore,
     waiting: std::sync::atomic::AtomicBool,
@@ -123,9 +128,26 @@ pub struct Wire {
 
 impl Wire {
     pub fn persist(&self) -> Result<()> {
+        self.save_owner(&mut self.owner.lock().unwrap())
+    }
+
+    pub(super) fn set_owner_state(&self, key: &str, value: Value) -> Result<()> {
         let mut owner = self.owner.lock().unwrap();
-        owner["state"]["rpc"] = serde_json::to_value(&*self.state.lock().unwrap())?;
-        self.keeper.set_owner(&owner)
+        owner.record["state"][key] = value;
+        owner.saved = false;
+        self.save_owner(&mut owner)
+    }
+
+    fn save_owner(&self, owner: &mut Owner) -> Result<()> {
+        let rpc = serde_json::to_value(&*self.state.lock().unwrap())?;
+        if owner.saved && owner.record["state"]["rpc"] == rpc {
+            return Ok(());
+        }
+        owner.saved = false;
+        owner.record["state"]["rpc"] = rpc;
+        self.keeper.set_owner(&owner.record)?;
+        owner.saved = true;
+        Ok(())
     }
 
     pub fn advance(&self) {
@@ -194,7 +216,7 @@ impl Wire {
 
 pub(super) fn connect(
     mut kept: Kept,
-    owner: Value,
+    mut owner: Value,
     io: Arc<super::session::SessionIo>,
     resume_at: Option<u64>,
 ) -> Result<(Arc<Wire>, tokio::io::DuplexStream)> {
@@ -204,6 +226,12 @@ pub(super) fn connect(
         lines.skip_to(offset)?;
         keeper.ack(offset);
     }
+    let base = owner["state"]["id_base"]
+        .as_u64()
+        .ok_or_else(|| system::error::anyhow!("ACP keeper has no request id base"))?
+        .checked_add(1)
+        .ok_or_else(|| system::error::anyhow!("ACP request id base is exhausted"))?;
+    owner["state"]["id_base"] = Value::from(base);
     let state: State = owner["state"]
         .get("rpc")
         .cloned()
@@ -214,7 +242,10 @@ pub(super) fn connect(
         offset: std::sync::atomic::AtomicU64::new(resume_at.unwrap_or(keeper.start())),
         keeper,
         state: Mutex::new(state),
-        owner: Mutex::new(owner),
+        owner: Mutex::new(Owner {
+            record: owner,
+            saved: false,
+        }),
         io,
         gate: Semaphore::new(usize::from(resume_at.is_none())),
         waiting: std::sync::atomic::AtomicBool::new(resume_at.is_some()),
@@ -234,12 +265,6 @@ pub(super) fn connect(
     ));
     let replay_stdin = stdin.clone();
     let outgoing = wire.clone();
-    let base = wire.owner.lock().unwrap()["state"]["id_base"]
-        .as_u64()
-        .ok_or_else(|| system::error::anyhow!("ACP keeper has no request id base"))?
-        .checked_add(1)
-        .ok_or_else(|| system::error::anyhow!("ACP request id base is exhausted"))?;
-    wire.owner.lock().unwrap()["state"]["id_base"] = Value::from(base);
     wire.persist()?;
     let ids = Arc::new(Mutex::new(HashMap::<String, Value>::new()));
     let incoming_ids = ids.clone();
