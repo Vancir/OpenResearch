@@ -1,0 +1,26 @@
+<signal name="verified" label="已验证回复" />
+<signal name="label" label="构建" />
+<signal name="shape" label="分块方式" />
+<signal name="block" label="区组" />
+<signal name="order" label="组内顺序" />
+<signal name="n" label="正文块数" />
+<signal name="size" label="块大小（字节）" />
+<signal name="ready" label="请求到代理就绪（毫秒）" />
+<signal name="loadStart" label="开始时每核负载" />
+<signal name="loadEnd" label="结束时每核负载" />
+<signal name="first" label="放行至首帧（毫秒）" better="lower" />
+<signal name="last" label="放行至末块（毫秒）" better="lower" />
+<signal name="done" label="放行至完成帧（毫秒）" better="lower" />
+<signal name="p95" label="正文帧间隔 P95（毫秒）" better="lower" />
+<signal name="headBytes" label="缓存前序部件字节" />
+<signal name="appends" label="增量帧数" />
+<signal name="wire" label="助手帧 JSON 字节" />
+<signal name="cpu" label="服务进程 CPU 时间（毫秒）" better="lower" />
+<signal name="rssBefore" label="放行前常驻内存（KiB）" />
+<signal name="rssAfter" label="完成后常驻内存（KiB）" />
+<signal name="frames" label="回复帧数" />
+<signal name="correct" label="内容与历史校验通过" />
+<view headline="verified">
+  <text>overflow 是已有单文本增量，multi 复用未修改的前序部件。前三种输入正文均为 16 KiB，large 在约 30 KiB 的模拟工具输入后发送 256 KiB。两版均逐块提交。统计本地助手帧，不含代理预热和浏览器渲染。</text>
+  <table name="delivery" title="连续输出的收帧与服务开销" columns="block shape order label n size ready first last done p95 cpu rssBefore rssAfter frames headBytes appends wire loadStart loadEnd correct" last="48" />
+</view>

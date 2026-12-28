@@ -1,0 +1,9 @@
+{
+  "plan":[{"phase":"setup","of":6,"unit":"checks"},{"phase":"measure","of":48,"unit":"replies"}],
+  "brief":{
+    "question":"Can a negotiated multipart prefix avoid repeating text and tool input while preserving each update?",
+    "healthy":"Two local debug services with alternating order. Four inputs in six paired blocks. Every reply validates all source chunks, its prelude, terminal state and stored parts before advancing.",
+    "noise":"Agent startup is outside timed delivery. Large tool input costs extra serialization and recipient parsing. CPU quantized to 10 ms. RSS samples are not peak RSS.",
+    "worth_a_flag":"Missing increment, invalid prefix size, tool or reasoning mismatch, content or history mismatch, resync or connection failure."
+  }
+}
