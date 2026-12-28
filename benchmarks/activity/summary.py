@@ -11,9 +11,11 @@ samples = [json.loads(line[6:]) for line in lines if line.startswith('TIMES ')]
 smoke = '--smoke' in sys.argv[2:]
 rounds = 2 if smoke else 12
 calls = 1 if smoke else 5
-sizes = [4] if smoke else [24,384]
-levels = [0,1] if smoke else [0,1,6]
+sizes = [4] if smoke else [384]
+levels = [1] if smoke else [6]
 assert len(pairs) == len(samples) == rounds*len(sizes)*len(levels)
+assert len([line for line in lines if line.startswith('Ready ')]) == 2*levels[0]
+assert records[-1]['step'] == 2*levels[0]
 assert 'Verified return to idle and stored replies' in lines
 assert [r['m']['verified'] for r in records if 'verified' in r.get('m',{})] == list(range(1,len(pairs)+1))
 for p,s in zip(pairs,samples,strict=True):

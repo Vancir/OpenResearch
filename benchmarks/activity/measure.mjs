@@ -9,8 +9,8 @@ const { startAgentScripts } = await import('../../e2e/src/agent.ts')
 const { startOrx } = await import('../../e2e/src/orx.ts')
 const { startOutside } = await import('../../e2e/src/outside.ts')
 const smoke = process.env.P4_SMOKE === '1'
-const sizes = smoke ? [4] : [24, 384]
-const levels = smoke ? [0, 1] : [0, 1, 6]
+const sizes = smoke ? [4] : [384]
+const levels = smoke ? [1] : [6]
 const rounds = smoke ? 2 : 12
 const calls = smoke ? 1 : 5
 const report = data => console.log('::orx:: ' + JSON.stringify(data))
@@ -18,7 +18,7 @@ const agent = await startAgentScripts()
 const outside = await startOutside()
 const arms = []
 const watchdog = setTimeout(() => { throw Error('Activity measurement exceeded 12 minutes') }, 720000)
-let verified = 0
+let verified = 0, launched = 0, validated = 0
 
 async function start(name) {
   const orx = await startOrx({agent, outside, binary:binary(name), env:{ORX_TEST_SPEEDUP:'1'}})
@@ -41,9 +41,20 @@ async function hold(arm, busy) {
     const sid = arm.sessions[arm.held.length]
     const token = [arm.name,arm.sessions.length,arm.held.length,'hold'].join('-')
     agent.script(token,[{hold:token},{say:'Recorded.'}])
-    await arm.orx.api('/api/chat/sessions/'+sid+'/message',{text:token})
-    await agent.reached(token)
-    arm.held.push(token)
+    console.log('Launching',token)
+    let timer
+    const deadline = new Promise((_,reject)=>{
+      timer = setTimeout(()=>reject(Error('Timed out launching '+token)),45000)
+    })
+    try {
+      await Promise.race([arm.orx.api('/api/chat/sessions/'+sid+'/message',{text:token}),deadline])
+      await Promise.race([agent.reached(token),deadline])
+      arm.held.push(token)
+      console.log('Ready',token)
+      report({step:++launched})
+    } finally {
+      clearTimeout(timer)
+    }
   }
 }
 
@@ -76,11 +87,12 @@ async function drain(arm) {
     const last = messages.at(-1)
     assert(last.completedAt!=null && last.role==='assistant')
     assert.equal(last.parts.map(p=>p.text??'').join(''),'Recorded.')
+    report({step:++validated})
   }
 }
 
 async function measure(size,busy,round) {
-  const order = (round+levels.indexOf(busy)+sizes.indexOf(size))%2
+  const order = (round+1)%2
   const data = [[],[]]
   for (let k=0;k<calls;k++) {
     for (const index of [order,1-order]) data[index].push(await read(arms[index],busy))
@@ -104,18 +116,22 @@ try {
       if (step%12===0 || step===count) report({step})
     }
     const total=levels.length*rounds
-    report({phase:'measure'+size,step:0,of:total,unit:'pairs'})
     let step=0
     for (const busy of levels) {
+      for (const arm of arms) await read(arm,0)
+      report({phase:'launch',step:0,of:busy*arms.length,unit:'agents'})
       await Promise.all(arms.map(arm=>hold(arm,busy)))
       await delay(250)
       for (let warm=0;warm<3;warm++) for (const arm of arms) await read(arm,busy)
+      report({phase:'measure'+size,step:0,of:total,unit:'pairs'})
       for (let round=0;round<rounds;round++) {
         await measure(size,busy,round)
         report({step:++step,m:{verified}})
       }
     }
+    report({phase:'eval',step:0,of:launched,unit:'replies'})
     await Promise.all(arms.map(drain))
+    assert.equal(validated,launched)
   }
   assert.equal(verified,sizes.length*levels.length*rounds)
   assert.deepEqual(agent.finish(),[])

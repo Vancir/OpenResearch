@@ -1,15 +1,15 @@
 {
   "plan": [
     {"phase":"setup","of":2,"unit":"services"},
-    {"phase":"seed24","of":24,"unit":"session pairs"},
-    {"phase":"measure24","of":36,"unit":"pairs"},
-    {"phase":"seed384","of":360,"unit":"session pairs"},
-    {"phase":"measure384","of":36,"unit":"pairs"}
+    {"phase":"seed384","of":384,"unit":"session pairs"},
+    {"phase":"launch","of":12,"unit":"agents"},
+    {"phase":"measure384","of":12,"unit":"pairs"},
+    {"phase":"eval","of":12,"unit":"replies"}
   ],
   "brief": {
-    "question":"Does batching busy-session lookup improve full activity request latency as history grows?",
-    "healthy":"Two local debug builds. Six conditions, each measured in 12 pairs of medians. Seeding sessions and launching the simulated agents are untimed.",
-    "noise":"Each level has a different number of live agents. Compare ratios within the same size and busy level.",
-    "worth_a_flag":"Wrong project counts, idle drain failures, stored text mismatch or API errors."
+    "question":"How fast is project activity with 384 sessions and six busy agents?",
+    "healthy":"Two isolated debug services. Each held agent advances launch. Each saved answer advances eval. Twelve alternating pairs of five GETs per service.",
+    "noise":"Seed, launch, warm-up and final idle checks are untimed. Compare only this fresh-session cohort.",
+    "worth_a_flag":"A named checkpoint exceeding 45s, bad counts, failed idle drain or incorrect stored text."
   }
 }
