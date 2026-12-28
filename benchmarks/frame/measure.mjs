@@ -1,3 +1,4 @@
+import {outputTimes,writeCounters} from './output.mjs'
 import {waitForWarmAgent,peerReads} from './agentProbe.mjs'
 import {schedule,fixture,checkReply} from './fixtures.mjs'
 import {watchReply} from './viewport.mjs'
@@ -172,6 +173,7 @@ async function sample({orx,projectId,home,id,prefix},index,{block,shape,label,n,
   const counters=async()=>Object.fromEntries((await cdp.send('Performance.getMetrics')).metrics.map(({name,value})=>[name,value]))
   const pid=remotePid(home,'host')
   const before=await counters()
+  const writes=writeCounters(pid)
   const remoteStart=cpu(pid)
   const localStart=cpu(orx.pid())
   const loadStart=perCore()
@@ -181,13 +183,15 @@ async function sample({orx,projectId,home,id,prefix},index,{block,shape,label,n,
    return performance.now()
   })
   reads.start()
+  const sentAt=performance.now()
   const sentWall=Date.now()
   await orx.api(url+'/message',{text:token})
   await bounded('first chunk',agent.reached(gate(0)))
-  const startRequest=performance.now()
+  const startRequest=process.hrtime.bigint()
   const start=await page.evaluate(watchReply,target)
+  const afterMarker=process.hrtime.bigint()
   const t=performance.now()
-  const markerRTT=t-startRequest
+  const markerRTT=Number(afterMarker-startRequest)/1e6
   const startup=start-sendTime
   for(let i=0;i<(pace?n:1);i++){
    if(i)await bounded(gate(i),agent.reached(gate(i)))
@@ -213,6 +217,11 @@ async function sample({orx,projectId,home,id,prefix},index,{block,shape,label,n,
   await page.getByRole('button',{name:'Stop',exact:true}).waitFor({state:'hidden',timeout:30000})
   assert(await page.evaluate(checkReply,expected),'final text or format')
   assert.deepEqual(await page.evaluate(()=>window.requestsForParts),[parts])
+  const io=writeCounters(pid)
+  for(const k of Object.keys(io)){
+   io[k]-=writes[k]
+   assert(io[k]>=0,'remote process IO counter reset')
+  }
   const remoteCpu=cpu(pid)-remoteStart
   const localCpu=cpu(orx.pid())-localStart
   assert(remoteCpu>=0 && localCpu>=0)
@@ -229,6 +238,7 @@ async function sample({orx,projectId,home,id,prefix},index,{block,shape,label,n,
   const down=final.down-initial.down,up=final.up-initial.up
   assert(down>0 && up>0)
   const {messages}=await orx.api(url+'/history')
+  const historyConfirmed=performance.now()-sentAt
   assert(messages.at(-1).completedAt!=null,'stored completion')
   const serverCompleted=messages.at(-1).completedAt-sentWall
   assert(Number.isSafeInteger(serverCompleted) && serverCompleted>=0 && serverCompleted<=Date.now()-sentWall,'completion clock')
@@ -248,7 +258,8 @@ async function sample({orx,projectId,home,id,prefix},index,{block,shape,label,n,
   if(gaps.length)timing.p95gap=gaps[Math.ceil(gaps.length*.95)-1]
 
   const {stable,longTasks,blocked,longest}=marks
-  Object.assign(timing,requests,{composerWait,newSessionAgent})
+  Object.assign(timing,requests,io,{composerWait,newSessionAgent,historyConfirmed})
+  Object.assign(timing,outputTimes(orx.agentLog,index,n,startRequest,afterMarker,stable))
   Object.assign(timing,{stableVisible:Number(stable!=null),longTasks,blocked,longest})
   if(stable!=null)Object.assign(timing,{stableTail:stable-emit,sendToStable:startup+stable})
   report({row:'render',m:timing})

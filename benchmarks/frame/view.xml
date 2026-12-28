@@ -41,7 +41,16 @@
 <signal name="readWindow" label="查询计数窗口（毫秒）" />
 <signal name="composerWait" label="页面导航到检测到输入框（毫秒）" better="lower" />
 <signal name="newSessionAgent" label="新会话首个请求至模拟代理预热暂停点（毫秒）" better="lower" />
+<signal name="firstQueued" label="放行前标记返回至首块入队（毫秒）" />
+<signal name="lastQueued" label="放行前标记返回至末块入队（毫秒）" />
+<signal name="outputSpan" label="代理首末块入队间隔（毫秒）" />
+<signal name="afterOutputLower" label="末块入队到稳定可见下界（毫秒）" better="lower" />
+<signal name="afterOutputUpper" label="末块入队到稳定可见上界（毫秒）" better="lower" />
+<signal name="historyConfirmed" label="请求至完成历史读回（含观察窗口，毫秒）" />
+<signal name="writeCalls" label="远端进程写调用次数" />
+<signal name="writeBytes" label="远端进程内核记账写入字节" />
+<signal name="writeChars" label="远端进程写调用字节（含管道等）" />
 <view headline="verified">
-  <text>Linux 发布版对照。base 为 P4 原版，immediate 为仅合并已到达文本的整合版，paced 在首块之后加入 24 毫秒窗口。单轮校验 18 条。首段记录 DOM 采样。突发场景只放行一次，放行后耗时包含代理输出过程。服务端设置完成时间戳后才执行最终写入，存储正确性另查历史记录。</text>
-  <table name="render" title="发布版配对实验" columns="index block shape label n size pace correct stableVisible sendToStable sendToFirst serverCompleted sendToLast stableTail tail startup emit markerRTT first last down up updates p95gap remoteCpu localCpu layoutMs scriptMs replacements longTasks blocked longest loadStart loadEnd peerGets httpGets socketGets activityGets historyGets readWindow composerWait newSessionAgent" last="18" />
+  <text>Linux 发布版对照。base 为 P4 原版，immediate 为仅合并已到达文本的整合版，paced 在首块之后加入 24 毫秒窗口。六个平衡区组，每组 18 条。首段记录 DOM 采样。末块入队取模拟代理向标准输出提交后立即采样的时刻。历史回读包含观察等待，不能代表事务耗时。进程写入包含数据库以外的操作。</text>
+  <table name="render" title="发布版配对实验" columns="index block shape label n size pace correct stableVisible sendToStable sendToFirst serverCompleted sendToLast afterOutputLower afterOutputUpper outputSpan firstQueued lastQueued historyConfirmed writeCalls writeBytes writeChars stableTail tail startup emit markerRTT first last down up updates p95gap remoteCpu localCpu layoutMs scriptMs replacements longTasks blocked longest loadStart loadEnd peerGets httpGets socketGets activityGets historyGets readWindow composerWait newSessionAgent" last="108" />
 </view>
