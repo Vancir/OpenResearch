@@ -407,6 +407,51 @@ test('remote prefix overflow preserves the foreground reply across a large backg
   }
 })
 
+test('remote oversized replies append only to clients with the matching snapshot', async ({ context, page, agent, launchOrx }) => {
+  test.setTimeout(150_000)
+  const orx = await launchOrx()
+  await orx.onboard()
+  const [remote] = await connect(orx, ['gpu-large'])
+  const chat = await startChat(orx, remote!, 'Large')
+  const route = `/projects/${chat.projectId}/tasks/${chat.id}?machine=${remote!.id}`
+  const { window } = await openWindow(context, orx.url + route, [thisComputer(orx), remote!], page)
+  const peer = await openRawSocket(orx.url)
+  const subscription = { type: 'subscribe', machine: remote!.id, prefixes: true, prefixOverflow: true, prefixParts: true } as const
+  const chunk = '测'.repeat(256 * 1024)
+  const extra = '越界'
+  const suffix = ' 最后一段'
+  const final = chunk.repeat(4) + extra + suffix
+  const texts = (frames: ServerFrame[], event: string) => frames.flatMap((frame) =>
+    frame.type === 'event' && frame.event === event ? [(frame.data as { message: { parts: { text?: string }[] } }).message.parts.at(-1)?.text] : [])
+  try {
+    peer.send({ ...subscription, id: 1 })
+    await expect.poll(() => peer.states(1)).toContain('ready')
+    agent.script('Large answer.', [
+      { say: chunk }, { say: chunk }, { say: chunk }, { say: chunk }, { say: extra },
+      { hold: 'oversized' }, { say: suffix },
+    ])
+    await orx.api(chat.url + '/message', { text: 'Large answer.' })
+    await agent.reached('oversized')
+    const appends = () => texts(window.frames(remote!.id), 'chat.message.append')
+    await expect.poll(() => appends().includes(extra), { timeout: 60_000 }).toBe(true)
+    peer.send({ ...subscription, id: 2, prefixLarge: true })
+    await expect.poll(() => peer.states(2)).toContain('ready')
+    agent.release('oversized')
+    await expect.poll(() => appends().includes(suffix), { timeout: 60_000 }).toBe(true)
+    for (const id of [1, 2]) {
+      const snapshots = () => texts(peer.received.filter(f => 'id' in f && f.id === id), 'chat.message')
+      await expect.poll(() => snapshots().includes(final)).toBe(true)
+    }
+    await expect.poll(() => page.getByRole('feed').evaluate(el =>
+      el.textContent.includes('测'.repeat(1024 * 1024) + '越界 最后一段')), { timeout: 60_000 }).toBe(true)
+    await expect(page.getByRole('button', { name: 'Stop', exact: true })).toBeHidden()
+    expect(appends().at(-1)).toBe('')
+    expect(window.states(remote!.id)).toEqual(['ready'])
+  } finally {
+    peer.close()
+  }
+})
+
 test('local text prefixes survive interleaved replies in other chats', async ({ page, project, orx, agent }) => {
   const browser = watchWindow(page)
   const { session } = await orx.api<{ session: { id: string } }>('/api/chat/sessions', { projectId: project.id })

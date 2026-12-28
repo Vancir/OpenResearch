@@ -31,7 +31,9 @@ const subscriptions = new Map<number, EventFeed>();
 type Prefix = { session: string; message: string; part: string; text: string; bytes: number; head?: WirePart[] };
 const RECENT_BYTES = 1024 * 1024;
 const OVERFLOW_BYTES = 3 * RECENT_BYTES;
-const prefixes = new Map<number, { recent: Prefix[]; overflow: Prefix[] }>();
+const LARGE_BYTES = 8 * RECENT_BYTES;
+const prefixes = new Map<number, { recent: Prefix[]; overflow: Prefix[]; large: Prefix[] }>();
+const textOptions = { prefixes: true, prefixOverflow: true, prefixParts: true, prefixLarge: true };
 const answers = new Map<number, Answer>();
 let lastId = 0;
 let socket: WebSocket | null = null;
@@ -146,7 +148,7 @@ function connect() {
 
   attempt.onopen = () => {
     send({ type: "hello" });
-    if (startup) send({ type: "subscribe", id: startup.id, machine: "local", prefixes: true, prefixOverflow: true, prefixParts: true });
+    if (startup) send({ type: "subscribe", id: startup.id, machine: "local", ...textOptions });
     if (!usesSources) for (const feed of feeds.keys()) subscribe(feed);
   };
 
@@ -234,8 +236,8 @@ function spill(overflow: Prefix[], entry: Prefix) {
 
 function restoreMessage(frame: Extract<ServerFrame, { type: "event" }>) {
   const { message, sessionId, headBytes } = frame.data as UiEventMap["chat.message"] & { headBytes?: number };
-  const { recent, overflow } = prefixes.get(frame.id) ?? { recent: [], overflow: [] };
-  const previous = takePrefix(recent, sessionId) ?? takePrefix(overflow, sessionId);
+  const { recent, overflow, large } = prefixes.get(frame.id) ?? { recent: [], overflow: [], large: [] };
+  const previous = takePrefix(recent, sessionId) ?? takePrefix(overflow, sessionId) ?? takePrefix(large, sessionId);
   const part = message.parts.at(-1);
   const append = frame.event === "chat.message.append";
   if (message.role !== "assistant" || part?.type !== "text" || part.text == null) return !append;
@@ -251,21 +253,24 @@ function restoreMessage(frame: Extract<ServerFrame, { type: "event" }>) {
     frame.event = "chat.message";
   } else if (message.parts.length > 1) {
     if (headBytes === undefined) return true;
-    if (!Number.isSafeInteger(headBytes) || headBytes <= 0 || headBytes > OVERFLOW_BYTES) return false;
+    if (!Number.isSafeInteger(headBytes) || headBytes <= 0 || headBytes > LARGE_BYTES) return false;
     priorBytes = headBytes;
     head = message.parts.slice(0, -1);
     frame.data = { message, sessionId };
   }
-  if (message.completedAt == null && incoming.length <= OVERFLOW_BYTES - priorBytes) {
+  if (message.completedAt == null && incoming.length <= LARGE_BYTES - priorBytes) {
     const bytes = priorBytes + new TextEncoder().encode(incoming).byteLength;
     const entry = { session: sessionId, message: message.id, part: part.id, text: part.text, bytes, head };
-    if (bytes > RECENT_BYTES) {
+    if (bytes > LARGE_BYTES) return true;
+    if (bytes > OVERFLOW_BYTES) {
+      large[0] = entry;
+    } else if (bytes > RECENT_BYTES) {
       spill(overflow, entry);
     } else {
       while (recent.length >= 8 || prefixBytes(recent) + bytes > RECENT_BYTES) spill(overflow, recent.shift()!);
       recent.push(entry);
     }
-    prefixes.set(frame.id, { recent, overflow });
+    prefixes.set(frame.id, { recent, overflow, large });
   }
   return true;
 }
@@ -279,7 +284,7 @@ function subscribe(feed: EventFeed) {
     if (subscriptions.delete(id)) send({ type: "unsubscribe", id });
   });
   if (!pending) {
-    send({ type: "subscribe", id, machine: feed.machine, prefixes: true, prefixOverflow: true, prefixParts: true });
+    send({ type: "subscribe", id, machine: feed.machine, ...textOptions });
     return;
   }
   startup = undefined;

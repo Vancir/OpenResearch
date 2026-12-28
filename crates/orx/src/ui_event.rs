@@ -1,8 +1,8 @@
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock, Weak};
 
 use schemars::JsonSchema;
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{value::RawValue, Value};
 
 use tokio::sync::broadcast;
 
@@ -11,6 +11,12 @@ use agents::transcript::{ContextUsage, WireMessage};
 use agents::HarnessAuthState;
 use chats::ChatEvent;
 use turns::TurnEvent;
+
+#[derive(Clone, Debug, Default)]
+pub struct ChatEncoding {
+    pub head: OnceLock<Option<Vec<u8>>>,
+    pub append: OnceLock<Option<(Weak<UiEvent>, Box<RawValue>)>>,
+}
 
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 #[serde(tag = "event", content = "data")]
@@ -51,6 +57,8 @@ pub enum UiEvent {
     ChatMessage {
         session_id: String,
         message: WireMessage,
+        #[serde(skip)]
+        encoding: Box<ChatEncoding>,
     },
     #[serde(rename = "chat.busy", rename_all = "camelCase")]
     ChatBusy { session_id: String, busy: bool },
@@ -125,6 +133,7 @@ impl From<TurnEvent> for UiEvent {
             } => UiEvent::ChatMessage {
                 session_id,
                 message,
+                encoding: Box::default(),
             },
             TurnEvent::ChatBusy { session_id, busy } => UiEvent::ChatBusy { session_id, busy },
             TurnEvent::ChatBackground { session_id } => UiEvent::ChatBackground { session_id },

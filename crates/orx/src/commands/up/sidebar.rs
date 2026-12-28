@@ -10,6 +10,7 @@ fn sidebar_change(event: &UiEvent) -> Option<String> {
         UiEvent::ChatMessage {
             session_id,
             message,
+            ..
         } if message.parts.iter().any(|part| part.kind == "prompt") => Some(session_id.clone()),
         _ => None,
     }

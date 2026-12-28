@@ -8365,6 +8365,10 @@
               "type": "boolean",
               "default": false
             },
+            "prefixLarge": {
+              "type": "boolean",
+              "default": false
+            },
             "type": {
               "type": "string",
               "const": "subscribe"

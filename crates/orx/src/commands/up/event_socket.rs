@@ -170,9 +170,11 @@ async fn serve(
                     prefixes,
                     prefix_overflow,
                     prefix_parts,
+                    prefix_large,
                 }) => match tasks.entry(id) {
                     Entry::Vacant(entry) => {
-                        let mode = PrefixMode::new(prefixes, prefix_overflow, prefix_parts);
+                        let mode =
+                            PrefixMode::new(prefixes, prefix_overflow, prefix_parts, prefix_large);
                         entry.insert(Task(subscribe(id, machine, mode, frames.clone())));
                     }
                     Entry::Occupied(_) => {
