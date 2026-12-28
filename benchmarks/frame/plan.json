@@ -1,0 +1,9 @@
+{
+  "plan":[{"phase":"setup","of":17,"unit":"checks"},{"phase":"measure","of":168,"unit":"replies"}],
+  "brief":{
+    "question":"How does the combined release build affect last-character visibility, first update and remote traffic across burst and paced replies? Separate the incremental multipart and ACP effects.",
+    "healthy":"Three isolated release installations with simulated SSH peers and Chromium. Five arms for mixed output, three for short and fine plain text and the two endpoints for long burst text. Eight blocks of 21 replies, checking content, completion, storage and uninterrupted connection. Each reply advances after validation.",
+    "noise":"Setup waits for host load to fall. Long baseline replies may take over one minute. DRAIN counts traffic every 30 seconds while the browser catches up. Burst release covers a single gate and cannot estimate actual agent generation time. Cleanup may continue after the last reply.",
+    "worth_a_flag":"A failed gate, wrong build or subscription, missing stored text or tool state, event socket reconnect, missing stable visibility, missing DRAIN lines during prolonged browser wait or a timeout."
+  }
+}
