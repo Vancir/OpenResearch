@@ -1,9 +1,20 @@
 {
-  "plan":[{"phase":"setup","of":1,"unit":"environments"},{"phase":"measure","of":48,"unit":"replies"}],
-  "brief":{
-    "question":"Do auto-direction and text append improve final glyph visibility across fixed and word-boundary chunking?",
-    "healthy":"Four alternating blocks of six paired shapes in local Chromium. Same source digest for the three 320 x 1 KiB chunking patterns. Check completion, DOM and saved history.",
-    "noise":"Warm-up is outside the timer. Each long paragraph has at least 319 inter-chunk delays. Different builds deliberately use different bundle hashes.",
-    "worth_a_flag":"Agent timeouts, mismatched text, socket fallback, unstable last glyph or repeated node replacement in plain append replies."
+  "plan": [
+    {
+      "phase": "setup",
+      "of": 1,
+      "unit": "environments"
+    },
+    {
+      "phase": "measure",
+      "of": 56,
+      "unit": "replies"
+    }
+  ],
+  "brief": {
+    "question": "Does reusing the parsed inline code prefix improve long formatted replies without slowing down short or multi-paragraph replies?",
+    "healthy": "Four alternating blocks of seven paired workloads on one release service. Each starts a fresh session and requires a held warm-up. Same input hash for early and burst.",
+    "noise": "Only burst omits artificial delays. Each block still passes through the local ACP gate. Bundle hashes differ between arms.",
+    "worth_a_flag": "Agent timeouts, wrong code markup or storage, shrinking reply, WebSocket loss or a missing visible last glyph."
   }
 }

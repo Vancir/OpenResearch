@@ -1,3 +1,4 @@
+<signal name="interval" label="每块人工等待（毫秒）" />
 <signal name="index" label="序号" />
 <signal name="block" label="配对组" />
 <signal name="shape" label="文本结构" />
@@ -25,6 +26,6 @@
 <signal name="longTasks" label="主线程长任务数" better="lower" />
 <signal name="longest" label="最长任务（毫秒）" better="lower" />
 <view headline="verified">
-  <text>每种文本、每个版本 4 次，按文本结构配对。每次核对 DOM、存储及完成状态。末字在全文出现后 3 秒内未连续两帧位于视口且无遮挡，记为未见，耗时留空。无逐帧消息监听。</text>
-  <table name="render" title="同一后端的前端对照" columns="index block shape label n size stableVisible stableTail sendToStable sendToLast tail first p95gap updates longTasks blocked longest layoutMs scriptMs replacements emit startup last markerRTT correct" last="48" />
+  <text>每种文本、每个版本 4 次，按文本结构配对。每次核对 DOM、存储及完成状态。末字在全文出现后 3 秒内未连续两帧位于视口且无遮挡，记为未见，耗时留空。无逐帧消息监听。burst 与 early 使用相同正文，仅移除人工等待。</text>
+  <table name="render" title="同一后端的前端对照" columns="index block shape label n size interval stableVisible stableTail sendToStable sendToLast tail first p95gap updates longTasks blocked longest layoutMs scriptMs replacements emit startup last markerRTT correct" last="56" />
 </view>

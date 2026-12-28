@@ -109,10 +109,11 @@ async function sample(orx,projectId,index,{block,shape,label,n,size}){
   const t=performance.now()
   const markerRTT=t-startRequest
   const startup=start-sendTime
+  const interval=shape==='burst'?0:10
   for(let i=0;i<n;i++){
    if(i)await bounded(gate(i),agent.reached(gate(i)))
    agent.release(gate(i))
-   if(i<n-1)await delay(10)
+   if(interval && i<n-1)await delay(interval)
   }
   const emit=performance.now()-t
 
@@ -135,7 +136,7 @@ async function sample(orx,projectId,index,{block,shape,label,n,size}){
   const sendToLast=startup+marks.last
   const gaps=marks.gaps.sort((a,b)=>a-b)
   const tail=marks.last-emit
-  const timing={block,shape,label,index,n,size,first:marks.first,last:marks.last,startup,sendToLast,layoutMs,scriptMs,replacements:marks.replacements,emit,tail,markerRTT,updates:gaps.length+1,correct:1}
+  const timing={block,shape,label,index,n,size,interval,first:marks.first,last:marks.last,startup,sendToLast,layoutMs,scriptMs,replacements:marks.replacements,emit,tail,markerRTT,updates:gaps.length+1,correct:1}
   if(gaps.length)timing.p95gap=gaps[Math.ceil(gaps.length*.95)-1]
 
   const {stable,longTasks,blocked,longest}=marks
@@ -158,7 +159,7 @@ try{
  const orx=await startOrx({agent,outside,binary:bin('candidate'),env:{ORX_TEST_SPEEDUP:'1'}})
  try {
   await orx.onboard()
-  const project=await orx.createProject('words')
+  const project=await orx.createProject('inline')
   report({phase:'setup',step:1,of:1,unit:'environments'})
   report({phase:'measure',step:0,of:samples.length,unit:'replies'})
   for(const [index,visit] of samples.entries()){
