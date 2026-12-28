@@ -1,6 +1,7 @@
 import {outputTimes,writeCounters} from './output.mjs'
 import {waitForWarmAgent,peerReads} from './agentProbe.mjs'
 import {schedule,fixture,checkReply,variants} from './fixtures.mjs'
+import {traceDelivery} from './firstPaint.mjs'
 import {watchReply} from './viewport.mjs'
 import {availableParallelism,loadavg} from 'node:os'
 import {execFileSync} from 'node:child_process'
@@ -39,7 +40,7 @@ async function prepare(label,step,operation){
  try{
   const result=await operation()
   console.log('READY',label,step,Math.round(performance.now()-start),'ms')
-  report({phase:'setup',step:++prepared,of:22,unit:'checks'})
+  report({phase:'setup',step:++prepared,of:7,unit:'checks'})
   return result
  }catch(error){
   console.error('SETUP FAILED',label,step,'load',loadavg()[0])
@@ -96,6 +97,7 @@ async function sample({orx,projectId,home,id,prefix},index,{block,shape,label,n,
  const page=await browser.newPage()
  page.setDefaultTimeout(45000)
 
+ await page.addInitScript(traceDelivery,{sessionId:session.id,yieldFrame:label==='yieldFrame'})
  const errors=[]
  const pagePath='/projects/'+projectId+'/tasks/'+session.id+'?machine='+id
  const {ui:variant,service}=variants[label]
@@ -258,6 +260,12 @@ async function sample({orx,projectId,home,id,prefix},index,{block,shape,label,n,
   if(gaps.length)timing.p95gap=gaps[Math.ceil(gaps.length*.95)-1]
 
   const {stable,longTasks,blocked,longest}=marks
+  const {received,committed,seen,follow,initialChars,queued,heldMs}=marks
+  assert(received>=0 && committed>=received && seen>=committed && initialChars>0,'missing or out-of-order browser observation')
+  assert(!queued || (label==='yieldFrame' && heldMs>0))
+  Object.assign(timing,{sendToSocket:startup+received,sendToCommit:startup+committed,sendToSeen:startup+seen,
+   socketToCommit:committed-received,commitToSeen:seen-committed,initialChars,queued,heldMs})
+  if(follow!=null)timing.followGap=follow-received
   Object.assign(timing,requests,io,{composerWait,newSessionAgent,historyConfirmed})
   Object.assign(timing,outputTimes(orx.agentLog,index,n,startRequest,afterMarker,stable))
   Object.assign(timing,{stableVisible:Number(stable!=null),longTasks,blocked,longest})
@@ -285,6 +293,7 @@ const servers=[]
 const environments=new Map()
 try{
  for(const [label,{service,ui}] of Object.entries(variants)){
+  if(environments.has(service))continue
   const binary=bin(service)
   console.log('PAIR',label,service,ui)
   const orx=await prepare(label,'server',()=>startOrx({agent,outside,binary,env:{ORX_TEST_SPEEDUP:'1'}}))
@@ -299,12 +308,12 @@ try{
   const prefix='/_orx/workspaces/'+peer.id
   await prepare(label,'remote onboard',()=>orx.onboard(prefix))
   const {project}=await prepare(label,'project',()=>orx.api(prefix+'/api/projects',{name:'P4',path:join(home,'projects','p4'),createFolder:true,requireNewFolder:true,initializeGit:true}))
-  environments.set(label,{orx,projectId:project.id,home,id:peer.id,prefix})
+  environments.set(service,{orx,projectId:project.id,home,id:peer.id,prefix})
  }
  await prepare('host','measurement load',checkLoad)
  report({phase:'measure',step:0,of:samples.length,unit:'replies'})
  for(const [index,visit] of samples.entries()){
-  await sample(environments.get(visit.label),index,visit)
+  await sample(environments.get(variants[visit.label].service),index,visit)
  }
  assert.deepEqual(agent.finish(),[])
  assert.equal(verified,samples.length)

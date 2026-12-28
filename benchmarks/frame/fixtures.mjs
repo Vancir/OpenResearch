@@ -2,14 +2,13 @@ import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
 
 export const variants = {
-  base: {service:'base',ui:'base'},
-  uiOnly: {service:'base',ui:'integrated'},
-  serverOnly: {service:'immediate',ui:'base'},
+  yieldFrame: {service:'immediate',ui:'integrated'},
   immediate: {service:'immediate',ui:'integrated'},
 }
 
 const inputs = [
   ['tinyPaced',4,256,10],
+  ['longBurst',320,1024,0],
   ['mixedBurst',64,1024,0],
   ['mixedBody',64,1024,0],
 ]
@@ -21,8 +20,7 @@ export function schedule(blocks) {
   for (let block=0;block<blocks;block++){
     for (const [shape,n,size,pace] of inputs.toSorted(orderBy(([name])=>block+'/'+name))){
       const labels=Object.keys(variants).sort(orderBy(label=>shape+'/'+label))
-      const row=block<4?[0,1,3,2]:[0,3,1,2]
-      const order=row.map(offset=>labels[(offset+block)%4])
+      const order=block%2?labels.reverse():labels
       for(const label of order)samples.push({block,shape,label,n,size,pace})
     }
   }

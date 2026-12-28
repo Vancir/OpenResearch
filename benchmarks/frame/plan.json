@@ -1,9 +1,25 @@
 {
- "plan":[{"phase":"verify","of":4,"unit":"checks"},{"phase":"setup","of":22,"unit":"checks"},{"phase":"measure","of":96,"unit":"replies"}],
- "brief":{
-  "question":"Can either the browser bundle or the service changes independently reproduce slow short-reply completion or the mixed Markdown first-body delay?",
-  "healthy":"Four isolated environments and eight blocks. Each case crosses both releases and both browser bundles with every position and ordered neighbor balanced. Verify stored text, formatting, connection and two-frame final glyph visibility.",
-  "noise":"The short-reply absolute difference may be one frame. Use paired ratios and milliseconds, and check the interaction because only the joint arm negotiates remote text deltas.",
-  "worth_a_flag":"A missing visible reply, failed subscription or content mismatch, hash failure, timeout or panic."
- }
+  "plan": [
+    {
+      "phase": "verify",
+      "of": 4,
+      "unit": "checks"
+    },
+    {
+      "phase": "setup",
+      "of": 7,
+      "unit": "checks"
+    },
+    {
+      "phase": "measure",
+      "of": 64,
+      "unit": "replies"
+    }
+  ],
+  "brief": {
+    "question": "Does one rendering opportunity before a large second text delivery improve the time to any visible reply glyph?",
+    "healthy": "Eight order-balanced pairs per shape. Single release environment with fresh pages. Verify the first browser callback, observed DOM mutation, viewport hit, two-frame final visibility, full text, formatting, history and transport. Seek 25% faster first visible mixed prelude text without more than 5% completion cost.",
+    "noise": "The probe inspects the first two messages and checks geometry on both arms. Frame scheduling and host load can shift small deltas. Report all pairs including cases where the conditional wait does not trigger.",
+    "worth_a_flag": "A missing visible reply, failed subscription or content mismatch, hash failure, timeout or panic."
+  }
 }

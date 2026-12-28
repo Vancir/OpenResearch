@@ -36,5 +36,5 @@ node --input-type=module -e "import {writeCounters} from './benchmarks/frame/out
 progress 3
 node --input-type=module -e "import {createRequire} from 'node:module'; const pw=createRequire(process.cwd()+'/e2e/package.json')('@playwright/test'); const b=await pw.chromium.launch(); console.log(b.version()); await b.close()"
 progress 4
-printf '%s\n' '::orx:: {"phase":"setup","step":0,"of":22,"unit":"checks"}'
+printf '%s\n' '::orx:: {"phase":"setup","step":0,"of":7,"unit":"checks"}'
 node benchmarks/frame/measure.mjs
