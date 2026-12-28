@@ -291,6 +291,7 @@ export function createEvents(client: WorkspaceClient, machine: string) {
     useEffect(() => {
       let offlineTimer: number | undefined;
       let needsRepair = false;
+      const streaming = new Map<string, { id: string; createdAt: number }>();
 
       const close = openEventFeed({
         machine,
@@ -301,6 +302,7 @@ export function createEvents(client: WorkspaceClient, machine: string) {
           offlineTimer ??= window.setTimeout(() => setConnected(false), OFFLINE_AFTER_MS);
         },
         onOpen(coveredFirstReads) {
+          streaming.clear();
           feedOpen = true;
           window.clearTimeout(offlineTimer);
           offlineTimer = undefined;
@@ -318,6 +320,7 @@ export function createEvents(client: WorkspaceClient, machine: string) {
         },
         handlers: {
           "resync.required": () => {
+            streaming.clear();
             ref.current.onReconnect?.();
             emitChat({ type: "reconnected" });
             emitProjectActivityEvent();
@@ -354,14 +357,23 @@ export function createEvents(client: WorkspaceClient, machine: string) {
           },
           "chat.sidebar": (d) => emitChat({ type: "sidebar", cards: d.cards as SidebarCard[], totals: d.totals }),
           "chat.session.deleted": (d) => {
+            streaming.delete(d.sessionId);
             emitProjectActivityEvent();
             emitChat({ type: "sessionDeleted", sessionId: d.sessionId });
           },
-          "chat.message": (d) => {
-            emitProjectActivityEvent();
-            emitChat({ type: "message", sessionId: d.sessionId, message: d.message as ChatMessage });
+          "chat.message": ({ sessionId, message }) => {
+            const previous = streaming.get(sessionId);
+            if (message.role !== "assistant" || message.completedAt != null) {
+              streaming.delete(sessionId);
+              emitProjectActivityEvent();
+            } else if (previous?.id !== message.id || previous.createdAt !== message.createdAt) {
+              streaming.set(sessionId, { id: message.id, createdAt: message.createdAt });
+              emitProjectActivityEvent();
+            }
+            emitChat({ type: "message", sessionId, message: message as ChatMessage });
           },
           "chat.busy": (d) => {
+            if (!d.busy) streaming.delete(d.sessionId);
             emitProjectActivityEvent();
             emitChat({ type: "busy", sessionId: d.sessionId, busy: d.busy });
           },

@@ -559,6 +559,43 @@ test('a streamed paragraph becomes a formatted list as the reply grows', async (
   await check()
 })
 
+test('project activity refreshes at reply boundaries while the text keeps streaming', async ({ page, project, agent }) => {
+  await page.clock.install()
+  let reads = 0
+  page.on('request', (request) => {
+    if (request.method() === 'GET' && new URL(request.url()).pathname === '/api/projects/activity') reads++
+  })
+  agent.script('Compare the trials.', [
+    { hold: 'before-text' }, { say: 'Trial one' }, { hold: 'first-text' },
+    { say: ' was faster' }, { hold: 'middle-text' }, { say: ' than trial two.' }, { hold: 'last-text' },
+  ])
+  await project.open(page)
+  await send(page, 'Compare the trials.')
+  await agent.reached('before-text')
+  await expect(page.getByRole('button', { name: 'Stop', exact: true })).toBeVisible()
+  await page.clock.runFor(250)
+  const before = reads
+  agent.release('before-text')
+  await agent.reached('first-text')
+  await expect(page.getByText('Trial one', { exact: true })).toBeVisible()
+  await expect.poll(() => reads).toBeGreaterThan(before)
+  await page.clock.runFor(250)
+  const started = reads
+  agent.release('first-text')
+  await agent.reached('middle-text')
+  await expect(page.getByText('Trial one was faster', { exact: true })).toBeVisible()
+  await page.clock.runFor(250)
+  agent.release('middle-text')
+  await agent.reached('last-text')
+  await expect(page.getByText('Trial one was faster than trial two.', { exact: true })).toBeVisible()
+  await page.clock.runFor(250)
+  const streamed = reads
+  agent.release('last-text')
+  await expect(page.getByRole('button', { name: 'Stop', exact: true })).toBeHidden()
+  await expect.poll(() => reads).toBeGreaterThan(streamed)
+  expect(streamed - started).toBe(0)
+})
+
 test('a plain reply keeps the selection and follows its first strong character', async ({ page, project, agent }) => {
   const prompt = 'Show a multilingual result.'
   const start = '12345'
