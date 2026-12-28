@@ -6,39 +6,34 @@ from statistics import median
 raw = Path(sys.argv[1]).read_text().splitlines()
 records = [json.loads(line[8:]) for line in raw if line.startswith('::orx:: ')]
 rows = [row['m'] for row in records if row.get('row') == 'render']
-arms = ('remote', 'normalized', 'framed')
-seen = set()
-orders = []
+arms = ('normalized', 'prose')
+cases = [('short',24,2048), ('paragraph',320,1024), ('chinese',80,4096),
+         ('paragraphs',80,4096), ('mixed',80,4096), ('boundary',65,16384)]
+smoke = '--smoke' in sys.argv[2:]
+if not smoke:
+    cases = [case for case in cases if (case[0]=='boundary') == ('--boundary' in sys.argv[2:])]
+blocks = 1 if smoke else 6
+assert len(rows) == len(cases)*len(arms)*blocks
+assert [r['m']['verified'] for r in records if 'verified' in r.get('m',{})] == list(range(1,len(rows)+1))
 for i, row in enumerate(rows):
-    assert row['index'] == i and row['correct'] == 1
-    assert row['label'] in arms
-    assert (row['n'], row['size']) == [(24,2048), (320,1024)][i%2]
+    block, visit = divmod(i,2*len(cases))
+    shape,n,size = cases[(visit//2+block)%len(cases)]
+    assert row['block'] == block and row['index'] == i and row['correct'] == 1
+    assert row['label'] == arms[(block+visit)%2] and row['shape'] == shape
+    assert (row['n'],row['size']) == (5 if smoke and shape!='boundary' else n,size)
     assert ('stableTail' in row) == ('sendToStable' in row) == bool(row['stableVisible'])
-    key = (i//6, row['label'], row['n'])
-    assert key not in seen
-    seen.add(key)
-    if i%6 == 5:
-        order = tuple(r['label'] for r in rows[i-5:i+1:2])
-        assert order == tuple(r['label'] for r in rows[i-4:i+1:2])
-        assert order not in orders
-        orders.append(order)
-print('Verified',len(rows),'of 36, balanced blocks',len(orders),'of 6')
-for n in [24,320]:
-    print('Chunks',n)
-    for arm in arms:
-        cell = [r for r in rows if r['label']==arm and r['n']==n]
-        if not cell:
+    assert row['stableVisible'] in (0,1) and row['down'] >= row['n']*size
+
+print('Verified',len(rows),'replies in',blocks,'blocks')
+for shape,_,_ in cases:
+    a,b = [[r for r in rows if r['label']==arm and r['shape']==shape] for arm in arms]
+    print(shape,'visible by arm',*[sum(r['stableVisible'] for r in cell) for cell in (a,b)],'of',blocks)
+    print('metric normalized prose paired_ratio wins pairs')
+    for key in ('sendToStable','stableTail','first','p95gap','updates','blocked','longTasks','longest','startup','sendToLast','tail','emit','markerRTT','down'):
+        pairs = [(x[key],y[key]) for x,y in zip(a,b,strict=True) if key in x and key in y]
+        if not pairs:
+            print(key,'unavailable')
             continue
-        print(arm,'visible',sum(r['stableVisible'] for r in cell),'of',len(cell))
-        for metric in ('first','startup','sendToLast','tail','stableTail','sendToStable','p95gap','updates','longTasks','blocked','longest','markerRTT','emit'):
-            values = [r[metric] for r in cell if metric in r]
-            if values:
-                print(metric, round(median(values),2), [round(x,2) for x in values])
-    if len(orders) != 6:
-        continue
-    for old, new in [('remote','normalized'),('normalized','framed'),('remote','framed')]:
-        a,b = [[r for r in rows if r['n']==n and r['label']==arm] for arm in (old,new)]
-        for key in ['sendToLast','tail','sendToStable','stableTail','first','p95gap']:
-            ratios = [x[key]/y[key] for x,y in zip(a,b,strict=True) if min(x.get(key,0),y.get(key,0))>0]
-            if ratios:
-                print(old,new,key,'paired',len(ratios),'median ratio',round(median(ratios),3),'wins',sum(x>1 for x in ratios))
+        ratios = [x/y for x,y in pairs if min(x,y)>0]
+        ratio = round(median(ratios),3) if len(ratios)==len(pairs) else 'n/a'
+        print(key,*(round(median(col),2) for col in zip(*pairs)),ratio,sum(x>y for x,y in pairs),len(pairs))

@@ -1,3 +1,4 @@
+import {schedule,fixture,checkReply} from './fixtures.mjs'
 import {watchReply} from './viewport.mjs'
 import {createServer} from 'node:http'
 import {createHash} from 'node:crypto'
@@ -18,14 +19,11 @@ const agent=await startAgentScripts(), outside=await startOutside(), browser=awa
 const smoke=!!process.env.P4_SMOKE
 
 const assets=resolve(process.env.P4_VARIANTS)
-const variants=['remote','normalized','framed']
-const order=[[0,1,2],[2,1,0],[1,2,0],[0,2,1],[2,0,1],[1,0,2]]
-const labels=smoke?variants:order.flatMap(ids=>ids.map(i=>variants[i]))
-const visits=smoke?[[24,2048],[80,1024]]:[[24,2048],[320,1024]]
+const samples=schedule(smoke)
 const report=data=>console.log('::orx:: '+JSON.stringify(data))
 let verified=0
 report({phase:'setup',step:1,of:1,unit:'environments'})
-report({phase:'measure',step:0,of:labels.length*visits.length,unit:'replies'})
+report({phase:'measure',step:0,of:samples.length,unit:'replies'})
 const watch=setTimeout(()=>{throw Error('timeout')},1800000)
 async function until(test,label,attempts=1000) {
  for(let i=0;i<attempts;i++){
@@ -34,7 +32,7 @@ async function until(test,label,attempts=1000) {
  }
  throw Error(label)
 }
-async function sample(orx,peer,projectId,label,index,n,size){
+async function sample(orx,peer,projectId,index,{block,shape,label,n,size}){
  const {prefix,id,home}=peer
  const traffic=()=>{
   let up=0,down=0
@@ -48,9 +46,8 @@ async function sample(orx,peer,projectId,label,index,n,size){
  const url=prefix+'/api/chat/sessions/'+session.id
  const token='Probe '+String(index).padStart(3,'0')+' '+n+' '+size
  const gate=j=>token+' chunk '+j
- const chunks=Array.from({length:n},(_,i)=>String(i).padStart(5,'0')+' '+'abcdefg '.repeat(size/8-1)+'yz')
+ const {chunks,target,expected}=fixture(shape,n,size)
  const full=chunks.join('')
- assert.equal(full.length,n*size)
  agent.script(token,chunks.flatMap((say,i)=>[{hold:gate(i)},{say}]))
  const page=await browser.newPage()
 
@@ -106,7 +103,7 @@ async function sample(orx,peer,projectId,label,index,n,size){
   await orx.api(url+'/message',{text:token})
   await agent.reached(gate(0))
   const startRequest=performance.now()
-  const start=await page.evaluate(watchReply,{length:full.length,prefix:'00000 '})
+  const start=await page.evaluate(watchReply,target)
   const t=performance.now()
   const markerRTT=t-startRequest
   const startup=start-sendTime
@@ -118,10 +115,11 @@ async function sample(orx,peer,projectId,label,index,n,size){
   const emit=performance.now()-t
 
   await page.waitForFunction(()=>window.measure.finished,null,{timeout:120000})
-  const marks=await page.evaluate(full=>({...window.measure,correct:[...document.querySelectorAll('.chat-thread p')].some(p=>p.textContent===full)}),full)
-  assert(marks.correct&&!marks.regressed)
+  const marks=await page.evaluate(()=>window.measure)
+  assert(!marks.regressed,'reply shrank')
+  assert(await page.evaluate(checkReply,expected),'rendered text or format')
   await page.getByRole('button',{name:'Stop',exact:true}).waitFor({state:'hidden',timeout:30000})
-  assert(await page.evaluate(full=>[...document.querySelectorAll('.chat-thread p')].some(p=>p.textContent===full),full))
+  assert(await page.evaluate(checkReply,expected),'final text or format')
   await delay(150)
   checkTransport()
   const after=traffic()
@@ -134,7 +132,7 @@ async function sample(orx,peer,projectId,label,index,n,size){
   const sendToLast=startup+marks.last
   const gaps=marks.gaps.sort((a,b)=>a-b)
   const tail=marks.last-emit
-  const timing={label,index,n,size,first:marks.first,last:marks.last,startup,sendToLast,down,up,emit,tail,markerRTT,updates:gaps.length+1,correct:1}
+  const timing={block,shape,label,index,n,size,first:marks.first,last:marks.last,startup,sendToLast,down,up,emit,tail,markerRTT,updates:gaps.length+1,correct:1}
   if(gaps.length)timing.p95gap=gaps[Math.ceil(gaps.length*.95)-1]
 
   const {stable,longTasks,blocked,longest}=marks
@@ -161,14 +159,12 @@ try{
   const prefix='/_orx/workspaces/'+id
   await orx.onboard(prefix)
   const {project}=await orx.api(prefix+'/api/projects',{name:'frame',path:join(home,'projects','frame'),createFolder:true,requireNewFolder:true,initializeGit:true})
-  for(const [i,label] of labels.entries()){
-   for(const [visit,[n,size]] of visits.entries()){
-    await sample(orx,{prefix,id,home},project.id,label,i*visits.length+visit,n,size)
-   }
+  for(const [index,visit] of samples.entries()){
+   await sample(orx,{prefix,id,home},project.id,index,visit)
   }
  } finally {await orx.close()}
  assert.deepEqual(agent.finish(),[])
- assert.equal(verified,labels.length*visits.length)
+ assert.equal(verified,samples.length)
 }finally{
  clearTimeout(watch)
  await browser.close()

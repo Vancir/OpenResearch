@@ -1,20 +1,12 @@
 {
   "plan": [
-    {
-      "phase": "setup",
-      "of": 1,
-      "unit": "environments"
-    },
-    {
-      "phase": "measure",
-      "of": 36,
-      "unit": "replies"
-    }
+    {"phase":"setup","of":1,"unit":"environments"},
+    {"phase":"measure","of":60,"unit":"replies"}
   ],
   "brief": {
-    "question": "Does preprocessing or coalescing reduce the time to a visible final character on the same backend?",
-    "healthy": "36 measured replies in 6 balanced blocks. Every page verifies a held partial warm-up and completed warm-up before measuring one reply.",
-    "noise": "Alternating 48 KiB and 320 KiB replies have very different durations. Compare only the same n. UI bundles differ by design.",
-    "worth_a_flag": "Missing partial reply, wrong bundle, browser exception, wrong final text or repeated stableVisible=0. Delays in stableTail must be reported separately per arm."
+    "question": "Can a plain paragraph bypass Markdown parsing without losing content, formatting, scrolling or responsiveness?",
+    "healthy": "Six blocks of 10 visits. Each adjacent pair compares normalized and prose on identical input. Warm-up and reply are checked on each page.",
+    "noise": "48 KiB and 320 KiB differ in duration. Compare only identical shapes. The 1040 KiB boundary is measured separately.",
+    "worth_a_flag": "Wrong bundle, wrong text or format, incomplete history, page errors, socket fallback or stableVisible=0."
   }
 }

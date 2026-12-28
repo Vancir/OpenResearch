@@ -1,4 +1,4 @@
-export function watchReply({length, prefix}) {
+export function watchReply({count, length, prefix}) {
   const marks = window.measure = {start: performance.now(), first: 0, last: 0, gaps: [], stable: null, longTasks: 0, blocked: 0, longest: 0}
   const record = entries => {
     for (const {startTime, duration} of entries) {
@@ -22,20 +22,24 @@ export function watchReply({length, prefix}) {
          || rect.left < Math.max(0, area.left) || rect.right > Math.min(innerWidth, area.right)) return false
     return p.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2))
   }
-  let previousLength = 0, prior = 0, consecutive = 0
+  let first, previousCount = 0, previousLength = 0, prior = 0, consecutive = 0
   function tick() {
-    const p = [...document.querySelectorAll('.chat-thread p')].findLast(node => node.textContent.startsWith(prefix))
+    if (!first?.isConnected) first = [...document.querySelectorAll('.chat-thread p')].findLast(node => node.textContent.startsWith(prefix))
+    const root = first?.closest('.md')
+    const total = root?.childElementCount
+    const p = root?.lastElementChild
     const size = p?.textContent.length
     const at = performance.now() - marks.start
-    if (size && size !== previousLength) {
+    if (size && (total !== previousCount || size !== previousLength)) {
       if (!marks.first) marks.first = at
       if (prior) marks.gaps.push(at - prior)
-      if (previousLength > size) marks.regressed = true
+      if (previousCount > total || (previousCount === total && previousLength > size)) marks.regressed = true
       prior = at
+      previousCount = total
       previousLength = size
     }
-    if (size === length && !marks.last) marks.last = at
-    consecutive = size === length && inView(p) ? consecutive + 1 : 0
+    if (total === count && size === length && !marks.last) marks.last = at
+    consecutive = total === count && size === length && inView(p) ? consecutive + 1 : 0
     if (consecutive === 2 || (marks.last && at - marks.last > 3000)) {
       if (consecutive === 2) marks.stable = performance.now() - marks.start
       record(observer.takeRecords())
