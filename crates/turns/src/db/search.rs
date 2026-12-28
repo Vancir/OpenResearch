@@ -1,9 +1,10 @@
 use super::schema::{chat_messages as m, turn_sessions};
+use diesel::connection::DefaultLoadingMode;
 use diesel::prelude::*;
 use diesel::sql_types::{Bool, Text};
 use std::borrow::Cow;
 use std::cell::LazyCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use store::Store;
 use store_sql::{fragment, Fragment};
 use system::error::Result;
@@ -132,7 +133,6 @@ pub fn search_messages(store: &Store, query: MessageSearch) -> Result<MessageHit
         (lower, upper)
     };
     let mut after = query.after;
-    let mut branches: HashMap<String, HashSet<String>> = HashMap::new();
     let batch_size = query.limit + 1;
     'pages: loop {
         if after.is_some_and(|rowid| rowid <= lower) {
@@ -224,40 +224,8 @@ pub fn search_messages(store: &Store, query: MessageSearch) -> Result<MessageHit
                         lowered.iter().any(|term| text.contains(term))
                     })
                 });
-            if !branches.contains_key(&row.session_id) {
-                let leaf = turn_sessions::table
-                    .find(&row.session_id)
-                    .select(turn_sessions::active_leaf_id)
-                    .first::<Option<String>>(conn)
-                    .optional()?
-                    .flatten();
-                let leaf = match leaf {
-                    Some(leaf) => Some(leaf),
-                    None => m::table
-                        .filter(m::session_id.eq(&row.session_id))
-                        .order((m::created_at.desc(), store_sql::rowid(m::table).desc()))
-                        .select(m::id)
-                        .first::<String>(conn)
-                        .optional()?,
-                };
-                let ids: HashSet<String> = match leaf {
-                    None => HashSet::new(),
-                    Some(leaf) => store_sql::ancestors_within(
-                        m::id,
-                        m::parent_id,
-                        m::session_id,
-                        &leaf,
-                        &row.session_id,
-                    )
-                    .load::<(String, i64)>(conn)?
-                    .into_iter()
-                    .map(|(id, _)| id)
-                    .collect(),
-                };
-                branches.insert(row.session_id.clone(), ids);
-            }
             page.hits.push(MessageHit {
-                on_active_branch: branches[&row.session_id].contains(&row.id),
+                on_active_branch: false,
                 snippet: snippet(
                     target.map_or_else(|| text.as_ref(), |part| part.text.as_str()),
                     &lowered,
@@ -274,7 +242,45 @@ pub fn search_messages(store: &Store, query: MessageSearch) -> Result<MessageHit
             break;
         }
     }
+    mark_active_hits(conn, &mut page.hits)?;
     Ok(page)
+}
+
+fn mark_active_hits(conn: &mut SqliteConnection, hits: &mut [MessageHit]) -> Result<()> {
+    let mut sessions: HashMap<&str, HashMap<&str, &mut bool>> = HashMap::new();
+    for hit in hits {
+        sessions
+            .entry(&hit.session_id)
+            .or_default()
+            .insert(&hit.message_id, &mut hit.on_active_branch);
+    }
+    for (session, mut pending) in sessions {
+        let leaf = turn_sessions::table
+            .find(session)
+            .select(turn_sessions::active_leaf_id)
+            .first::<Option<String>>(conn)
+            .optional()?
+            .flatten();
+        let leaf = match leaf {
+            Some(leaf) => leaf,
+            None => m::table
+                .filter(m::session_id.eq(session))
+                .order((m::created_at.desc(), store_sql::rowid(m::table).desc()))
+                .select(m::id)
+                .first::<String>(conn)?,
+        };
+        let path = store_sql::ancestors_within(m::id, m::parent_id, m::session_id, &leaf, session);
+        for row in path.load_iter::<(String, i64), DefaultLoadingMode>(conn)? {
+            let (id, _) = row?;
+            if let Some(active) = pending.remove(id.as_str()) {
+                *active = true;
+                if pending.is_empty() {
+                    break;
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn snippet(text: &str, terms: &[String]) -> String {
