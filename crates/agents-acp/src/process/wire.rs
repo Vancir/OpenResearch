@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
+use futures::FutureExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
@@ -399,6 +400,11 @@ pub(super) fn connect(
     let incoming = wire.clone();
     tokio::spawn(async move {
         let result: Result<()> = async {
+            let mut messages = Messages {
+                lines,
+                pending: None,
+                last_text_session: None,
+            };
             let mut injected = None;
             loop {
                 let Ok(permit) = incoming.gate.acquire().await else {
@@ -428,7 +434,7 @@ pub(super) fn connect(
                             incoming.processed();
                             continue;
                         }
-                        next = next_message(&mut lines, &incoming.discarded) => next?,
+                        next = messages.next(&incoming) => next?,
                     };
                     let Some(next) = next else {
                         break;
@@ -552,6 +558,78 @@ pub(super) fn connect(
         let _ = writer.shutdown().await;
     });
     Ok((wire, library))
+}
+
+struct Messages {
+    lines: keep::KeptLines,
+    pending: Option<Result<Option<(Value, u64)>>>,
+    last_text_session: Option<String>,
+}
+
+impl Messages {
+    async fn next(&mut self, wire: &Wire) -> Result<Option<(Value, u64)>> {
+        let next = match self.pending.take() {
+            Some(next) => next?,
+            None => next_message(&mut self.lines, &wire.discarded).await?,
+        };
+        let Some((mut message, mut offset)) = next else {
+            return Ok(None);
+        };
+        let Some((session, first)) = plain_text(&message).filter(|_| {
+            wire.durable.load(std::sync::atomic::Ordering::SeqCst)
+                && wire.io.owns(&message["params"])
+        }) else {
+            self.last_text_session = None;
+            return Ok(Some((message, offset)));
+        };
+        if self.last_text_session.as_deref() != Some(session) {
+            self.last_text_session = Some(session.to_owned());
+            return Ok(Some((message, offset)));
+        }
+
+        const MAX_BYTES: usize = 64 * 1024;
+        let mut tail = String::new();
+        for _ in 1..64 {
+            if first.len() + tail.len() >= MAX_BYTES {
+                break;
+            }
+            self.pending = next_message(&mut self.lines, &wire.discarded).now_or_never();
+            let Some(Ok(Some((next, end)))) = &self.pending else {
+                break;
+            };
+            let Some((id, text)) = plain_text(next) else {
+                break;
+            };
+            if id != session || first.len() + tail.len() + text.len() > MAX_BYTES {
+                break;
+            }
+            tail.push_str(text);
+            offset = *end;
+            self.pending = None;
+        }
+        if let Value::String(text) = &mut message["params"]["update"]["content"]["text"] {
+            text.push_str(&tail);
+        }
+        Ok(Some((message, offset)))
+    }
+}
+
+fn plain_text(message: &Value) -> Option<(&str, &str)> {
+    let params = &message["params"];
+    let update = &params["update"];
+    let content = &update["content"];
+    if message.as_object()?.len() != 3
+        || message["jsonrpc"] != "2.0"
+        || message["method"] != "session/update"
+        || params.as_object()?.len() != 2
+        || update.as_object()?.len() != 2
+        || update["sessionUpdate"] != "agent_message_chunk"
+        || content.as_object()?.len() != 2
+        || content["type"] != "text"
+    {
+        return None;
+    }
+    Some((params["sessionId"].as_str()?, content["text"].as_str()?))
 }
 
 /// The agent's next JSON-RPC message and the offset after it. The SDK answers every line that
