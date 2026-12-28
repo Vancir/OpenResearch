@@ -1,0 +1,9 @@
+{
+  "plan": [{"phase":"measure","of":64,"unit":"samples"}],
+  "brief": {
+    "question":"How much CPU do conflict handling and prompt index maintenance cost on growing JSONB replies?",
+    "healthy":"Four orders per shape. Each step checks the returned rows, unchanged completion, metadata retention, decoded message and integrity of an isolated in-memory database.",
+    "noise":"Input generation and integrity checks are outside timers. Control schemas are diagnostic only. Times include Python bindings. No disk IO or app latency is measured.",
+    "worth_a_flag":"SQLite error, failed correctness check, missing input digest or incomplete sample count."
+  }
+}

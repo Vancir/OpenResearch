@@ -1,0 +1,15 @@
+<signal name="verified" label="已核验样本" />
+<signal name="shape" label="输入" />
+<signal name="chunks" label="分块" />
+<signal name="block" label="配对区组" />
+<signal name="position" label="执行顺序" />
+<signal name="arm" label="写入方式" />
+<signal name="cpuMs" label="进程 CPU（毫秒）" better="lower" />
+<signal name="wallMs" label="耗时（毫秒）" better="lower" />
+<signal name="writes" label="写入次数" />
+<signal name="logicalBytes" label="累计 JSONB 字节" />
+<signal name="finalBytes" label="最终 JSONB 字节" />
+<view headline="verified">
+  <text>合成回复写入内存 SQLite。Control 仅在内存中省略 prompt 部分索引以测量索引开销。累计字节包含完成时的写入，不代表磁盘流量。计时不含 JSONB 编码、应用渲染或网络传输。</text>
+  <table name="writesByCase" columns="shape chunks block position arm cpuMs wallMs writes logicalBytes finalBytes" title="同一回复的写入对照" last="64" />
+</view>
