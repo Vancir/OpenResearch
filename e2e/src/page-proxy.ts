@@ -6,7 +6,7 @@ export type PageFaults = { upgrades?: UpgradeFault; times?: number; streamDelayM
 
 export type PageProxy = Awaited<ReturnType<typeof startPageProxy>>
 
-export async function startPageProxy(target: string, { assets = target }: { assets?: string } = {}) {
+export async function startPageProxy(target: string, { assets = target, onGet }: { assets?: string; onGet?: (path: string) => void } = {}) {
   const { hostname: host, port } = new URL(target)
   const upgrades: string[] = []
   const streams: string[] = []
@@ -16,6 +16,7 @@ export async function startPageProxy(target: string, { assets = target }: { asse
 
   const server = createServer((page, answer) => {
     const { pathname } = new URL(page.url!, 'http://page')
+    if (page.method === 'GET') onGet?.(pathname)
     if (faults.health && pathname === '/api/health') {
       answer.writeHead(faults.health).end()
       return

@@ -1,0 +1,62 @@
+diff --git a/crates/agents-acp/src/process/wire.rs b/crates/agents-acp/src/process/wire.rs
+index 3f96af0f..cdda5c7c 100644
+--- a/crates/agents-acp/src/process/wire.rs
++++ b/crates/agents-acp/src/process/wire.rs
+@@ -9 +8,0 @@ use tokio::sync::{Notify, Semaphore};
+-use tokio::time::{timeout_at, Duration, Instant};
+@@ -407 +406 @@ pub(super) fn connect(
+-                last_text: None,
++                last_text_session: None,
+@@ -443 +442 @@ pub(super) fn connect(
+-                    messages.batch(&incoming, next).await
++                    next
+@@ -567 +566 @@ struct Messages {
+-    last_text: Option<(String, Instant)>,
++    last_text_session: Option<String>,
+@@ -572,11 +571,7 @@ impl Messages {
+-        match self.pending.take() {
+-            Some(next) => next,
+-            None => next_message(&mut self.lines, &wire.discarded).await,
+-        }
+-    }
+-
+-    async fn batch(
+-        &mut self,
+-        wire: &Wire,
+-        (mut message, mut offset): (Value, u64),
+-    ) -> (Value, u64) {
++        let next = match self.pending.take() {
++            Some(next) => next?,
++            None => next_message(&mut self.lines, &wire.discarded).await?,
++        };
++        let Some((mut message, mut offset)) = next else {
++            return Ok(None);
++        };
+@@ -587,6 +582,2 @@ impl Messages {
+-            self.last_text = None;
+-            return (message, offset);
+-        };
+-        let Some((_, last)) = self.last_text.as_mut().filter(|(id, _)| id == session) else {
+-            self.last_text = Some((session.to_owned(), Instant::now()));
+-            return (message, offset);
++            self.last_text_session = None;
++            return Ok(Some((message, offset)));
+@@ -593,0 +585,4 @@ impl Messages {
++        if self.last_text_session.as_deref() != Some(session) {
++            self.last_text_session = Some(session.to_owned());
++            return Ok(Some((message, offset)));
++        }
+@@ -596 +590,0 @@ impl Messages {
+-        let deadline = *last + Duration::from_millis(24);
+@@ -602,6 +596 @@ impl Messages {
+-            let read = next_message(&mut self.lines, &wire.discarded);
+-            self.pending = if Instant::now() >= deadline {
+-                read.now_or_never()
+-            } else {
+-                timeout_at(deadline, read).await.ok()
+-            };
++            self.pending = next_message(&mut self.lines, &wire.discarded).now_or_never();
+@@ -624,2 +613 @@ impl Messages {
+-        *last = Instant::now();
+-        (message, offset)
++        Ok(Some((message, offset)))

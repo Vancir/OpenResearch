@@ -1,0 +1,840 @@
+diff --git a/crates/agents-acp/src/process/client.rs b/crates/agents-acp/src/process/client.rs
+index 89b09606..0999f116 100644
+--- a/crates/agents-acp/src/process/client.rs
++++ b/crates/agents-acp/src/process/client.rs
+@@ -331 +331,2 @@ impl Client {
+-        self.wire.set_owner_state("native_id", json!(id))?;
++        self.wire.owner.lock().unwrap()["state"]["native_id"] = json!(id);
++        self.wire.persist()?;
+diff --git a/crates/agents-acp/src/process/launch.rs b/crates/agents-acp/src/process/launch.rs
+index f11dd90e..4dcb13e3 100644
+--- a/crates/agents-acp/src/process/launch.rs
++++ b/crates/agents-acp/src/process/launch.rs
+@@ -678 +678,2 @@ pub(super) async fn connect(
+-            wire.set_owner_state("initialized", initialized.clone())?;
++            wire.owner.lock().unwrap()["state"]["initialized"] = initialized.clone();
++            wire.persist()?;
+diff --git a/crates/agents-acp/src/process/wire.rs b/crates/agents-acp/src/process/wire.rs
+index cdda5c7c..0a33c9f0 100644
+--- a/crates/agents-acp/src/process/wire.rs
++++ b/crates/agents-acp/src/process/wire.rs
+@@ -4 +3,0 @@ use std::sync::{Arc, Mutex};
+-use futures::FutureExt;
+@@ -107,5 +105,0 @@ impl State {
+-struct Owner {
+-    record: Value,
+-    saved: bool,
+-}
+-
+@@ -116 +110 @@ pub struct Wire {
+-    owner: Mutex<Owner>,
++    pub owner: Mutex<Value>,
+@@ -132,4 +125,0 @@ impl Wire {
+-        self.save_owner(&mut self.owner.lock().unwrap())
+-    }
+-
+-    pub(super) fn set_owner_state(&self, key: &str, value: Value) -> Result<()> {
+@@ -137,15 +127,2 @@ impl Wire {
+-        owner.record["state"][key] = value;
+-        owner.saved = false;
+-        self.save_owner(&mut owner)
+-    }
+-
+-    fn save_owner(&self, owner: &mut Owner) -> Result<()> {
+-        let rpc = serde_json::to_value(&*self.state.lock().unwrap())?;
+-        if owner.saved && owner.record["state"]["rpc"] == rpc {
+-            return Ok(());
+-        }
+-        owner.saved = false;
+-        owner.record["state"]["rpc"] = rpc;
+-        self.keeper.set_owner(&owner.record)?;
+-        owner.saved = true;
+-        Ok(())
++        owner["state"]["rpc"] = serde_json::to_value(&*self.state.lock().unwrap())?;
++        self.keeper.set_owner(&owner)
+@@ -220 +197 @@ pub(super) fn connect(
+-    mut owner: Value,
++    owner: Value,
+@@ -230,6 +206,0 @@ pub(super) fn connect(
+-    let base = owner["state"]["id_base"]
+-        .as_u64()
+-        .ok_or_else(|| system::error::anyhow!("ACP keeper has no request id base"))?
+-        .checked_add(1)
+-        .ok_or_else(|| system::error::anyhow!("ACP request id base is exhausted"))?;
+-    owner["state"]["id_base"] = Value::from(base);
+@@ -246,4 +217 @@ pub(super) fn connect(
+-        owner: Mutex::new(Owner {
+-            record: owner,
+-            saved: false,
+-        }),
++        owner: Mutex::new(owner),
+@@ -268,0 +237,6 @@ pub(super) fn connect(
++    let base = wire.owner.lock().unwrap()["state"]["id_base"]
++        .as_u64()
++        .ok_or_else(|| system::error::anyhow!("ACP keeper has no request id base"))?
++        .checked_add(1)
++        .ok_or_else(|| system::error::anyhow!("ACP request id base is exhausted"))?;
++    wire.owner.lock().unwrap()["state"]["id_base"] = Value::from(base);
+@@ -403,5 +376,0 @@ pub(super) fn connect(
+-            let mut messages = Messages {
+-                lines,
+-                pending: None,
+-                last_text_session: None,
+-            };
+@@ -437 +406 @@ pub(super) fn connect(
+-                        next = messages.next(&incoming) => next?,
++                        next = next_message(&mut lines, &incoming.discarded) => next?,
+@@ -563,72 +531,0 @@ pub(super) fn connect(
+-struct Messages {
+-    lines: keep::KeptLines,
+-    pending: Option<Result<Option<(Value, u64)>>>,
+-    last_text_session: Option<String>,
+-}
+-
+-impl Messages {
+-    async fn next(&mut self, wire: &Wire) -> Result<Option<(Value, u64)>> {
+-        let next = match self.pending.take() {
+-            Some(next) => next?,
+-            None => next_message(&mut self.lines, &wire.discarded).await?,
+-        };
+-        let Some((mut message, mut offset)) = next else {
+-            return Ok(None);
+-        };
+-        let Some((session, first)) = plain_text(&message).filter(|_| {
+-            wire.durable.load(std::sync::atomic::Ordering::SeqCst)
+-                && wire.io.owns(&message["params"])
+-        }) else {
+-            self.last_text_session = None;
+-            return Ok(Some((message, offset)));
+-        };
+-        if self.last_text_session.as_deref() != Some(session) {
+-            self.last_text_session = Some(session.to_owned());
+-            return Ok(Some((message, offset)));
+-        }
+-
+-        const MAX_BYTES: usize = 64 * 1024;
+-        let mut tail = String::new();
+-        for _ in 1..64 {
+-            if first.len() + tail.len() >= MAX_BYTES {
+-                break;
+-            }
+-            self.pending = next_message(&mut self.lines, &wire.discarded).now_or_never();
+-            let Some(Ok(Some((next, end)))) = &self.pending else {
+-                break;
+-            };
+-            let Some((id, text)) = plain_text(next) else {
+-                break;
+-            };
+-            if id != session || first.len() + tail.len() + text.len() > MAX_BYTES {
+-                break;
+-            }
+-            tail.push_str(text);
+-            offset = *end;
+-            self.pending = None;
+-        }
+-        if let Value::String(text) = &mut message["params"]["update"]["content"]["text"] {
+-            text.push_str(&tail);
+-        }
+-        Ok(Some((message, offset)))
+-    }
+-}
+-
+-fn plain_text(message: &Value) -> Option<(&str, &str)> {
+-    let params = &message["params"];
+-    let update = &params["update"];
+-    let content = &update["content"];
+-    if message.as_object()?.len() != 3
+-        || message["jsonrpc"] != "2.0"
+-        || message["method"] != "session/update"
+-        || params.as_object()?.len() != 2
+-        || update.as_object()?.len() != 2
+-        || update["sessionUpdate"] != "agent_message_chunk"
+-        || content.as_object()?.len() != 2
+-        || content["type"] != "text"
+-    {
+-        return None;
+-    }
+-    Some((params["sessionId"].as_str()?, content["text"].as_str()?))
+-}
+-
+diff --git a/crates/orx/src/commands/up/event_socket.rs b/crates/orx/src/commands/up/event_socket.rs
+index 5149a1d4..3292cc9e 100644
+--- a/crates/orx/src/commands/up/event_socket.rs
++++ b/crates/orx/src/commands/up/event_socket.rs
+@@ -7 +7 @@ use remote::events::frames::{ClientFrame, ServerFrame};
+-use remote::events::relay::{relay, PrefixMode};
++use remote::events::relay::relay;
+@@ -57 +57 @@ pub(super) async fn events(State(state): State<Server>, ws: WebSocketUpgrade) ->
+-                        relayed = relay(session.clone(), id, prefixes, frames.clone()) => relayed,
++                        relayed = relay(session.clone(), id, frames.clone()) => relayed,
+@@ -81 +81 @@ pub(crate) fn gateway_events(
+-        move |id, machine, prefixes, frames| {
++        move |id, machine, _, frames| {
+@@ -85 +85 @@ pub(crate) fn gateway_events(
+-                    relay(session, id, prefixes, frames).await
++                    relay(session, id, frames).await
+@@ -99 +99 @@ fn upgrade(
+-    subscribe: impl Fn(u64, String, PrefixMode, Frames) -> JoinHandle<Relayed> + Send + Sync + 'static,
++    subscribe: impl Fn(u64, String, bool, Frames) -> JoinHandle<Relayed> + Send + Sync + 'static,
+@@ -119 +119 @@ async fn serve(
+-    subscribe: impl Fn(u64, String, PrefixMode, Frames) -> JoinHandle<Relayed>,
++    subscribe: impl Fn(u64, String, bool, Frames) -> JoinHandle<Relayed>,
+@@ -171,2 +170,0 @@ async fn serve(
+-                    prefix_overflow,
+-                    prefix_parts,
+@@ -175,2 +173 @@ async fn serve(
+-                        let mode = PrefixMode::new(prefixes, prefix_overflow, prefix_parts);
+-                        entry.insert(Task(subscribe(id, machine, mode, frames.clone())));
++                        entry.insert(Task(subscribe(id, machine, prefixes, frames.clone())));
+@@ -286,2 +283,72 @@ async fn answer(
+-async fn local(state: Server, id: u64, prefixes: PrefixMode, frames: Frames) -> Relayed {
+-    let mut events = event_stream::subscribe(&state, prefixes);
++struct Prefix {
++    session: String,
++    message: String,
++    part: String,
++    text: String,
++}
++
++fn incremental(event: &UiEvent, recent: &mut Vec<Prefix>) -> Option<TaggedEvent> {
++    let UiEvent::ChatMessage {
++        session_id,
++        message,
++    } = event
++    else {
++        if matches!(event, UiEvent::ResyncRequired {}) {
++            recent.clear();
++        }
++        return event_stream::tagged(event);
++    };
++    let prior = recent
++        .iter()
++        .position(|p| p.session == *session_id)
++        .map(|index| recent.remove(index));
++    let [part] = message.parts.as_slice() else {
++        return event_stream::tagged(event);
++    };
++    let Some(text) = part
++        .text
++        .as_deref()
++        .filter(|_| message.role == "assistant" && part.kind == "text")
++    else {
++        return event_stream::tagged(event);
++    };
++    const BUDGET: usize = 1024 * 1024;
++    if text.len() > BUDGET {
++        return event_stream::tagged(event);
++    }
++    let (tagged, full) = match prior
++        .filter(|p| p.message == message.id && p.part == part.id && text.starts_with(&p.text))
++    {
++        Some(p) => {
++            let mut delta = message.clone();
++            let full = delta.parts[0]
++                .text
++                .replace(text[p.text.len()..].to_owned())?;
++            let mut tagged = event_stream::tagged(&UiEvent::ChatMessage {
++                session_id: session_id.clone(),
++                message: delta,
++            })?;
++            tagged.event = "chat.message.append".into();
++            (tagged, full)
++        }
++        None => (event_stream::tagged(event)?, text.to_owned()),
++    };
++    if message.completed_at.is_none() {
++        while recent.len() >= 8
++            || recent.iter().map(|p| p.text.len()).sum::<usize>() + full.len() > BUDGET
++        {
++            recent.remove(0);
++        }
++        recent.push(Prefix {
++            session: session_id.clone(),
++            message: message.id.clone(),
++            part: part.id.clone(),
++            text: full,
++        });
++    }
++    Some(tagged)
++}
++
++async fn local(state: Server, id: u64, prefixes: bool, frames: Frames) -> Relayed {
++    let mut recent = Vec::new();
++    let mut events = event_stream::subscribe(&state);
+@@ -289,2 +356,9 @@ async fn local(state: Server, id: u64, prefixes: PrefixMode, frames: Frames) ->
+-    while let Some(TaggedEvent { event, data }) = events.recv().await {
+-        frames.send(ServerFrame::Event { id, event, data }).await?;
++    while let Some(event) = events.recv().await {
++        let tagged = if prefixes {
++            incremental(&event, &mut recent)
++        } else {
++            event_stream::tagged(&event)
++        };
++        if let Some(TaggedEvent { event, data }) = tagged {
++            frames.send(ServerFrame::Event { id, event, data }).await?;
++        }
+diff --git a/crates/orx/src/commands/up/event_stream.rs b/crates/orx/src/commands/up/event_stream.rs
+index aecf43c8..4b02c383 100644
+--- a/crates/orx/src/commands/up/event_stream.rs
++++ b/crates/orx/src/commands/up/event_stream.rs
+@@ -2,2 +1,0 @@ use super::*;
+-use agents::transcript::WireMessage;
+-use remote::events::relay::{PrefixMode, OVERFLOW_HEADER, PARTS_HEADER, PREFIXES_HEADER};
+@@ -9 +7 @@ pub(super) const KEEP_ALIVE: Duration = Duration::from_secs(15);
+-pub(super) async fn events(State(state): State<Server>, headers: HeaderMap) -> Response {
++pub(super) async fn events(State(state): State<Server>) -> Response {
+@@ -13,14 +11,10 @@ pub(super) async fn events(State(state): State<Server>, headers: HeaderMap) -> R
+-    let enabled = |key: &str| headers.get(key).is_some_and(|value| value == "1");
+-    let prefixes = PrefixMode::new(
+-        enabled(PREFIXES_HEADER),
+-        enabled(OVERFLOW_HEADER),
+-        enabled(PARTS_HEADER),
+-    );
+-    let stream = futures::stream::unfold(
+-        (subscribe(&state, prefixes), client),
+-        |(mut rx, client)| async move {
+-            let TaggedEvent { event, data } = rx.recv().await?;
+-            let event = Event::default().event(event).data(data.get());
+-            Some((Ok::<_, Infallible>(event), (rx, client)))
+-        },
+-    );
++    let stream =
++        futures::stream::unfold((subscribe(&state), client), |(mut rx, client)| async move {
++            loop {
++                let event = rx.recv().await?;
++                if let Some(TaggedEvent { event, data }) = tagged(&event) {
++                    let event = Event::default().event(event).data(data.get());
++                    return Some((Ok::<_, Infallible>(event), (rx, client)));
++                }
++            }
++        });
+@@ -32,21 +26 @@ pub(super) async fn events(State(state): State<Server>, headers: HeaderMap) -> R
+-pub(super) struct Subscription {
+-    rx: mpsc::Receiver<Arc<UiEvent>>,
+-    prefixes: Option<Prefixes>,
+-}
+-
+-impl Subscription {
+-    pub(super) async fn recv(&mut self) -> Option<TaggedEvent> {
+-        loop {
+-            let event = self.rx.recv().await?;
+-            let encoded = match &mut self.prefixes {
+-                Some(recent) => incremental(&event, recent),
+-                None => tagged(&event),
+-            };
+-            if encoded.is_some() {
+-                return encoded;
+-            }
+-        }
+-    }
+-}
+-
+-pub(super) fn subscribe(state: &Server, prefixes: PrefixMode) -> Subscription {
++pub(super) fn subscribe(state: &Server) -> mpsc::Receiver<Arc<UiEvent>> {
+@@ -60,12 +34 @@ pub(super) fn subscribe(state: &Server, prefixes: PrefixMode) -> Subscription {
+-    Subscription {
+-        rx,
+-        prefixes: match prefixes {
+-            PrefixMode::Full => None,
+-            PrefixMode::Recent => Some(Prefixes::default()),
+-            PrefixMode::Extended | PrefixMode::Multipart => Some(Prefixes {
+-                multipart: matches!(prefixes, PrefixMode::Multipart),
+-                recent: Vec::new(),
+-                overflow: Some(Vec::new()),
+-            }),
+-        },
+-    }
++    rx
+@@ -235,174 +198 @@ pub(super) struct TaggedEvent {
+-struct Prefix {
+-    session: String,
+-    message: String,
+-    part: String,
+-    text: String,
+-    head: Vec<u8>,
+-}
+-
+-impl Prefix {
+-    fn bytes(&self) -> usize {
+-        self.head.len() + self.text.len()
+-    }
+-}
+-
+-const RECENT_BYTES: usize = 1024 * 1024;
+-const OVERFLOW_BYTES: usize = 3 * RECENT_BYTES;
+-
+-#[derive(Default)]
+-struct Prefixes {
+-    multipart: bool,
+-    recent: Vec<Prefix>,
+-    overflow: Option<Vec<Prefix>>,
+-}
+-
+-impl Prefixes {
+-    fn take(&mut self, session: &str) -> Option<Prefix> {
+-        let take = |entries: &mut Vec<Prefix>| {
+-            entries
+-                .iter()
+-                .position(|p| p.session == session)
+-                .map(|i| entries.remove(i))
+-        };
+-        take(&mut self.recent).or_else(|| self.overflow.as_mut().and_then(take))
+-    }
+-
+-    fn spill(&mut self, entry: Prefix) {
+-        if let Some(entries) = &mut self.overflow {
+-            if entries.len() < 24
+-                && entries.iter().map(Prefix::bytes).sum::<usize>() + entry.bytes()
+-                    <= OVERFLOW_BYTES
+-            {
+-                entries.push(entry);
+-            }
+-        }
+-    }
+-
+-    fn insert(&mut self, entry: Prefix) {
+-        if entry.bytes() > RECENT_BYTES {
+-            return self.spill(entry);
+-        }
+-        while self.recent.len() >= 8
+-            || self.recent.iter().map(Prefix::bytes).sum::<usize>() + entry.bytes() > RECENT_BYTES
+-        {
+-            let oldest = self.recent.remove(0);
+-            self.spill(oldest);
+-        }
+-        self.recent.push(entry);
+-    }
+-}
+-
+-fn incremental(event: &UiEvent, cache: &mut Prefixes) -> Option<TaggedEvent> {
+-    let UiEvent::ChatMessage {
+-        session_id,
+-        message,
+-    } = event
+-    else {
+-        if matches!(event, UiEvent::ResyncRequired {}) {
+-            cache.recent.clear();
+-            if let Some(entries) = &mut cache.overflow {
+-                entries.clear();
+-            }
+-        }
+-        return tagged(event);
+-    };
+-    let prior = cache.take(session_id);
+-    let Some((part, preceding)) = message.parts.split_last() else {
+-        return tagged(event);
+-    };
+-    let Some(text) = part
+-        .text
+-        .as_deref()
+-        .filter(|_| message.role == "assistant" && part.kind == "text")
+-    else {
+-        return tagged(event);
+-    };
+-    if text.len() > RECENT_BYTES && (cache.overflow.is_none() || text.len() > OVERFLOW_BYTES) {
+-        return tagged(event);
+-    }
+-    let head = if preceding.is_empty() {
+-        Vec::new()
+-    } else if cache.multipart {
+-        match serde_json::to_vec(preceding) {
+-            Ok(head) if head.len() + text.len() <= OVERFLOW_BYTES => head,
+-            Ok(_) => return tagged(event),
+-            Err(error) => {
+-                eprintln!("orx up: could not encode the preceding message parts: {error}");
+-                return tagged(event);
+-            }
+-        }
+-    } else {
+-        return tagged(event);
+-    };
+-    let (tagged, full) = match prior.filter(|p| {
+-        p.message == message.id && p.part == part.id && p.head == head && text.starts_with(&p.text)
+-    }) {
+-        Some(p) => {
+-            let mut tail = part.clone();
+-            let full = tail.text.replace(text[p.text.len()..].to_owned())?;
+-            let delta = WireMessage {
+-                id: message.id.clone(),
+-                role: message.role.clone(),
+-                parts: vec![tail],
+-                created_at: message.created_at,
+-                completed_at: message.completed_at,
+-                parent_id: message.parent_id.clone(),
+-            };
+-            (
+-                message_frame(session_id, &delta, "chat.message.append", None)?,
+-                full,
+-            )
+-        }
+-        None if message.completed_at.is_some() => return tagged(event),
+-        None => {
+-            let bytes = (!head.is_empty()).then_some(head.len());
+-            (
+-                message_frame(session_id, message, "chat.message", bytes)?,
+-                text.to_owned(),
+-            )
+-        }
+-    };
+-    if message.completed_at.is_none() {
+-        cache.insert(Prefix {
+-            session: session_id.clone(),
+-            message: message.id.clone(),
+-            part: part.id.clone(),
+-            text: full,
+-            head,
+-        });
+-    }
+-    Some(tagged)
+-}
+-
+-fn message_frame(
+-    session_id: &str,
+-    message: &WireMessage,
+-    event: &str,
+-    head_bytes: Option<usize>,
+-) -> Option<TaggedEvent> {
+-    #[derive(serde::Serialize)]
+-    #[serde(rename_all = "camelCase")]
+-    struct Data<'a> {
+-        session_id: &'a str,
+-        message: &'a WireMessage,
+-        #[serde(skip_serializing_if = "Option::is_none")]
+-        head_bytes: Option<usize>,
+-    }
+-
+-    match serde_json::value::to_raw_value(&Data {
+-        session_id,
+-        message,
+-        head_bytes,
+-    }) {
+-        Ok(data) => Some(TaggedEvent {
+-            event: event.into(),
+-            data,
+-        }),
+-        Err(error) => {
+-            eprintln!("orx up: could not encode a chat message: {error}");
+-            None
+-        }
+-    }
+-}
+-
+-fn tagged(event: &UiEvent) -> Option<TaggedEvent> {
++pub(super) fn tagged(event: &UiEvent) -> Option<TaggedEvent> {
+diff --git a/crates/remote/src/events/frames.rs b/crates/remote/src/events/frames.rs
+index 0b0bf7d7..73ad49b7 100644
+--- a/crates/remote/src/events/frames.rs
++++ b/crates/remote/src/events/frames.rs
+@@ -17,4 +16,0 @@ pub enum ClientFrame {
+-        #[serde(default, rename = "prefixOverflow")]
+-        prefix_overflow: bool,
+-        #[serde(default, rename = "prefixParts")]
+-        prefix_parts: bool,
+diff --git a/crates/remote/src/events/relay.rs b/crates/remote/src/events/relay.rs
+index 33d0cae5..3384a7f4 100644
+--- a/crates/remote/src/events/relay.rs
++++ b/crates/remote/src/events/relay.rs
+@@ -17,23 +16,0 @@ use system::error::{anyhow, bail, Context as _, Error, Result};
+-pub const PREFIXES_HEADER: &str = "x-orx-text-prefixes";
+-pub const PARTS_HEADER: &str = "x-orx-prefix-parts";
+-pub const OVERFLOW_HEADER: &str = "x-orx-prefix-overflow";
+-
+-#[derive(Clone, Copy)]
+-pub enum PrefixMode {
+-    Full,
+-    Recent,
+-    Extended,
+-    Multipart,
+-}
+-
+-impl PrefixMode {
+-    pub fn new(prefixes: bool, overflow: bool, parts: bool) -> Self {
+-        match (prefixes, overflow) {
+-            (false, _) => Self::Full,
+-            (true, false) => Self::Recent,
+-            (true, true) if parts => Self::Multipart,
+-            (true, true) => Self::Extended,
+-        }
+-    }
+-}
+-
+@@ -47 +23,0 @@ pub async fn relay(
+-    prefixes: PrefixMode,
+@@ -54 +30 @@ pub async fn relay(
+-        let cause = match open(&session, &mut changes, prefixes).await {
++        let cause = match open(&session, &mut changes).await {
+@@ -80 +55,0 @@ async fn open(
+-    prefixes: PrefixMode,
+@@ -84,10 +59 @@ async fn open(
+-    let mut request = session.events_request(route);
+-    if !matches!(prefixes, PrefixMode::Full) {
+-        request = request.header(PREFIXES_HEADER, "1");
+-        if matches!(prefixes, PrefixMode::Multipart) {
+-            request = request.header(PARTS_HEADER, "1");
+-        }
+-        if matches!(prefixes, PrefixMode::Extended | PrefixMode::Multipart) {
+-            request = request.header(OVERFLOW_HEADER, "1");
+-        }
+-    }
++    let request = session.events_request(route);
+diff --git a/crates/turns/src/ctx.rs b/crates/turns/src/ctx.rs
+index 05b45474..72973b00 100644
+--- a/crates/turns/src/ctx.rs
++++ b/crates/turns/src/ctx.rs
+@@ -965 +965,2 @@ impl TurnCtx {
+-            let bytes = messages.checkpoint(self)?;
++            let mut message = self.assistant.clone();
++            let bytes = messages.upsert_message(&self.session_id, &mut message, Some(self))?;
+diff --git a/crates/turns/src/db/turns.rs b/crates/turns/src/db/turns.rs
+index 1a9dd9fe..e04cb974 100644
+--- a/crates/turns/src/db/turns.rs
++++ b/crates/turns/src/db/turns.rs
+@@ -7 +6,0 @@ use diesel::sql_types::{BigInt, Bool, Text};
+-use std::borrow::Cow;
+@@ -422,19 +421,2 @@ impl MessageWrites<'_> {
+-        let mut message = Cow::Owned(message);
+-        if let Some((id, _)) = self.upsert_message(session_id, &mut message, None)? {
+-            self.events.push(TurnEvent::message(&message, &id));
+-        }
+-        Ok(message.into_owned())
+-    }
+-
+-    pub(crate) fn checkpoint(&mut self, turn: &crate::ctx::TurnCtx) -> Result<Option<usize>> {
+-        let mut message = Cow::Borrowed(&turn.assistant);
+-        let Some((session_id, bytes)) =
+-            self.upsert_message(&turn.session_id, &mut message, Some(turn))?
+-        else {
+-            return Ok(None);
+-        };
+-        self.events.push(TurnEvent::ChatMessage {
+-            session_id,
+-            message: message.into_owned(),
+-        });
+-        Ok(Some(bytes))
++        self.upsert_message(session_id, &mut message, None)?;
++        Ok(message)
+@@ -443 +425 @@ impl MessageWrites<'_> {
+-    fn upsert_message(
++    pub(crate) fn upsert_message(
+@@ -446 +428 @@ impl MessageWrites<'_> {
+-        message: &mut Cow<'_, WireMessage>,
++        message: &mut WireMessage,
+@@ -448 +430 @@ impl MessageWrites<'_> {
+-    ) -> Result<Option<(String, usize)>> {
++    ) -> Result<Option<usize>> {
+@@ -456 +438 @@ impl MessageWrites<'_> {
+-            message.to_mut().parent_id = t::table
++            message.parent_id = t::table
+@@ -525 +506,0 @@ impl MessageWrites<'_> {
+-        let message = message.to_mut();
+@@ -530 +511,2 @@ impl MessageWrites<'_> {
+-        Ok(Some((session_id, bytes as usize)))
++        self.events.push(TurnEvent::message(message, &session_id));
++        Ok(Some(bytes as usize))
+diff --git a/ui/src/api.gen.ts b/ui/src/api.gen.ts
+index 1d605076..44552458 100644
+--- a/ui/src/api.gen.ts
++++ b/ui/src/api.gen.ts
+@@ -151 +151 @@ export type ClearLimitRequest = { model?: string | null; harness: string; profil
+-export type ClientFrame = { type: "hello" } | { id: number; machine: string; prefixes?: boolean; prefixOverflow?: boolean; prefixParts?: boolean; type: "subscribe" } | { id: number; method: string; path: string; headers: Record<string, string>; body?: string | null; keep?: boolean; upload?: string | null; type: "request" } | { id: number; type: "unsubscribe" };
++export type ClientFrame = { type: "hello" } | { id: number; machine: string; prefixes?: boolean; type: "subscribe" } | { id: number; method: string; path: string; headers: Record<string, string>; body?: string | null; keep?: boolean; upload?: string | null; type: "request" } | { id: number; type: "unsubscribe" };
+diff --git a/ui/src/api.schema.json b/ui/src/api.schema.json
+index df510391..8e903c63 100644
+--- a/ui/src/api.schema.json
++++ b/ui/src/api.schema.json
+@@ -8360,8 +8359,0 @@
+-            "prefixOverflow": {
+-              "type": "boolean",
+-              "default": false
+-            },
+-            "prefixParts": {
+-              "type": "boolean",
+-              "default": false
+-            },
+diff --git a/ui/src/components/Md.tsx b/ui/src/components/Md.tsx
+index 54e99580..ee975b87 100644
+--- a/ui/src/components/Md.tsx
++++ b/ui/src/components/Md.tsx
+@@ -7 +7 @@ import { Check, CodeXml, Copy, Network, ScrollText } from "lucide-react";
+-import { Children, cloneElement, createContext, Fragment, isValidElement, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ImgHTMLAttributes, type ReactElement, type ReactNode } from "react";
++import { Children, cloneElement, createContext, Fragment, isValidElement, memo, useContext, useEffect, useMemo, useRef, useState, type ComponentProps, type ImgHTMLAttributes, type ReactElement, type ReactNode } from "react";
+@@ -402,38 +401,0 @@ const InsideLinkContext = createContext(false);
+-function isPlainParagraph(text: string) {
+-  return text.length > 0 && !text.startsWith(" ")
+-    && !/[^\p{L}\p{M}\p{N} ,.!?;'"，。！？；：、…]/u.test(text)
+-    && !/^\d{1,9}\.(?: |$)|www\./i.test(text);
+-}
+-
+-function paragraphPrefix(text: string) {
+-  if (text.includes("\n")) return null;
+-  const first = text.indexOf("`");
+-  if (first < 0) return isPlainParagraph(text) ? "" : null;
+-  const end = text.lastIndexOf("`") + 1;
+-  if (end === first + 1 || !text.slice(end).trim() || text.includes("``")) return null;
+-  if (!/\p{L}/u.test(text.slice(0, first)) && /\P{ASCII}/u.test(text)) return null;
+-  const prose = text.replace(/`[\p{L}\p{M}\p{N} _.,:/+-]+`/gu, "x");
+-  return isPlainParagraph(prose) ? text.slice(0, end) : null;
+-}
+-
+-function ParagraphContents({ children }: ComponentProps<"p">) {
+-  return <>{children}</>;
+-}
+-
+-function AppendingParagraph({ text, children }: { text: string; children?: ReactNode }) {
+-  const paragraph = useRef<HTMLParagraphElement>(null);
+-  const [initial] = useState(text);
+-  useLayoutEffect(() => {
+-    const element = paragraph.current;
+-    if (!element) return;
+-    const node = element.lastChild;
+-    if (!(node instanceof Text)) return;
+-    if (text.startsWith(node.data)) {
+-      if (node.length < text.length) node.appendData(text.slice(node.length));
+-    } else {
+-      node.data = text;
+-    }
+-  }, [text]);
+-  return <p dir="auto" style={{ unicodeBidi: "isolate" }} ref={paragraph}>{children}{initial}</p>;
+-}
+-
+@@ -649 +610,0 @@ export const Md = memo(({
+-  const prefix = paragraphPrefix(text);
+@@ -654,12 +615,6 @@ export const Md = memo(({
+-        {prefix != null ? (
+-          <AppendingParagraph text={text.slice(prefix.length).trimEnd()}>
+-            {prefix && <StreamingMarkdown content={prefix} processor={markdownProcessor} components={{ ...components, p: ParagraphContents }} predict={predict} />}
+-          </AppendingParagraph>
+-        ) : (
+-          <StreamingMarkdown
+-            content={normalizeMarkdownForRendering(text, { predictMath: predict })}
+-            processor={markdownProcessor}
+-            components={components}
+-            predict={predict}
+-          />
+-        )}
++        <StreamingMarkdown
++          content={normalizeMarkdownForRendering(text, { predictMath: predict })}
++          processor={markdownProcessor}
++          components={components}
++          predict={predict}
++        />
+diff --git a/ui/src/eventSocket.ts b/ui/src/eventSocket.ts
+index fde6e8e2..4357f7d5 100644
+--- a/ui/src/eventSocket.ts
++++ b/ui/src/eventSocket.ts
+@@ -1 +1 @@
+-import type { ClientFrame, ServerFrame, UiEventMap, WirePart } from "./api.gen";
++import type { ClientFrame, ServerFrame, UiEventMap } from "./api.gen";
+@@ -31,4 +31 @@ const subscriptions = new Map<number, EventFeed>();
+-type Prefix = { session: string; message: string; part: string; text: string; bytes: number; head?: WirePart[] };
+-const RECENT_BYTES = 1024 * 1024;
+-const OVERFLOW_BYTES = 3 * RECENT_BYTES;
+-const prefixes = new Map<number, { recent: Prefix[]; overflow: Prefix[] }>();
++const prefixes = new Map<number, { session: string; message: string; part: string; text: string; bytes: number }[]>();
+@@ -149 +146 @@ function connect() {
+-    if (startup) send({ type: "subscribe", id: startup.id, machine: "local", prefixes: true, prefixOverflow: true, prefixParts: true });
++    if (startup) send({ type: "subscribe", id: startup.id, machine: "local", prefixes: true });
+@@ -175 +172 @@ function connect() {
+-    if (frame.type === "event" && (startup?.id === frame.id || subscriptions.has(frame.id))) {
++    if (frame.type === "event" && (startup?.id === frame.id || subscriptions.get(frame.id)?.machine === "local")) {
+@@ -208 +204,0 @@ function connect() {
+-        prefixes.delete(frame.id);
+@@ -222,13 +217,0 @@ function send(frame: ClientFrame) {
+-function takePrefix(entries: Prefix[], session: string) {
+-  const index = entries.findIndex((p) => p.session === session);
+-  return index < 0 ? undefined : entries.splice(index, 1)[0];
+-}
+-
+-function prefixBytes(entries: Prefix[]) {
+-  return entries.reduce((sum, p) => sum + p.bytes, 0);
+-}
+-
+-function spill(overflow: Prefix[], entry: Prefix) {
+-  if (overflow.length < 24 && prefixBytes(overflow) + entry.bytes <= OVERFLOW_BYTES) overflow.push(entry);
+-}
+-
+@@ -236,4 +219,5 @@ function restoreMessage(frame: Extract<ServerFrame, { type: "event" }>) {
+-  const { message, sessionId, headBytes } = frame.data as UiEventMap["chat.message"] & { headBytes?: number };
+-  const { recent, overflow } = prefixes.get(frame.id) ?? { recent: [], overflow: [] };
+-  const previous = takePrefix(recent, sessionId) ?? takePrefix(overflow, sessionId);
+-  const part = message.parts.at(-1);
++  const { message, sessionId } = frame.data as UiEventMap["chat.message"];
++  const recent = prefixes.get(frame.id) ?? [];
++  const index = recent.findIndex((p) => p.session === sessionId);
++  const previous = index < 0 ? undefined : recent.splice(index, 1)[0];
++  const part = message.parts.at(0);
+@@ -241 +225 @@ function restoreMessage(frame: Extract<ServerFrame, { type: "event" }>) {
+-  if (message.role !== "assistant" || part?.type !== "text" || part.text == null) return !append;
++  if (message.role !== "assistant" || message.parts.length !== 1 || part?.type !== "text" || part.text == null) return !append;
+@@ -243 +226,0 @@ function restoreMessage(frame: Extract<ServerFrame, { type: "event" }>) {
+-  let head: WirePart[] | undefined;
+@@ -246 +229 @@ function restoreMessage(frame: Extract<ServerFrame, { type: "event" }>) {
+-    if (message.parts.length !== 1 || !previous || previous.message !== message.id || previous.part !== part.id) return false;
++    if (!previous || previous.message !== message.id || previous.part !== part.id) return false;
+@@ -248,2 +230,0 @@ function restoreMessage(frame: Extract<ServerFrame, { type: "event" }>) {
+-    head = previous.head;
+-    if (head) message.parts = [...head, part];
+@@ -252,6 +232,0 @@ function restoreMessage(frame: Extract<ServerFrame, { type: "event" }>) {
+-  } else if (message.parts.length > 1) {
+-    if (headBytes === undefined) return true;
+-    if (!Number.isSafeInteger(headBytes) || headBytes <= 0 || headBytes > OVERFLOW_BYTES) return false;
+-    priorBytes = headBytes;
+-    head = message.parts.slice(0, -1);
+-    frame.data = { message, sessionId };
+@@ -259 +234 @@ function restoreMessage(frame: Extract<ServerFrame, { type: "event" }>) {
+-  if (message.completedAt == null && incoming.length <= OVERFLOW_BYTES - priorBytes) {
++  if (message.completedAt == null && incoming.length <= 1024 * 1024) {
+@@ -261,8 +236,4 @@ function restoreMessage(frame: Extract<ServerFrame, { type: "event" }>) {
+-    const entry = { session: sessionId, message: message.id, part: part.id, text: part.text, bytes, head };
+-    if (bytes > RECENT_BYTES) {
+-      spill(overflow, entry);
+-    } else {
+-      while (recent.length >= 8 || prefixBytes(recent) + bytes > RECENT_BYTES) spill(overflow, recent.shift()!);
+-      recent.push(entry);
+-    }
+-    prefixes.set(frame.id, { recent, overflow });
++    if (bytes > 1024 * 1024) return true;
++    recent.push({ session: sessionId, message: message.id, part: part.id, text: part.text, bytes });
++    while (recent.length > 8 || recent.reduce((sum, p) => sum + p.bytes, 0) > 1024 * 1024) recent.shift();
++    prefixes.set(frame.id, recent);
+@@ -282 +253 @@ function subscribe(feed: EventFeed) {
+-    send({ type: "subscribe", id, machine: feed.machine, prefixes: true, prefixOverflow: true, prefixParts: true });
++    send({ type: "subscribe", id, machine: feed.machine, prefixes: feed.machine === "local" });
+diff --git a/ui/src/events.ts b/ui/src/events.ts
+index c123a2aa..3573fc9d 100644
+--- a/ui/src/events.ts
++++ b/ui/src/events.ts
+@@ -294 +293,0 @@ export function createEvents(client: WorkspaceClient, machine: string) {
+-      const streaming = new Map<string, { id: string; createdAt: number }>();
+@@ -305 +303,0 @@ export function createEvents(client: WorkspaceClient, machine: string) {
+-          streaming.clear();
+@@ -323 +320,0 @@ export function createEvents(client: WorkspaceClient, machine: string) {
+-            streaming.clear();
+@@ -360 +356,0 @@ export function createEvents(client: WorkspaceClient, machine: string) {
+-            streaming.delete(d.sessionId);
+@@ -364,10 +360,3 @@ export function createEvents(client: WorkspaceClient, machine: string) {
+-          "chat.message": ({ sessionId, message }) => {
+-            const previous = streaming.get(sessionId);
+-            if (message.role !== "assistant" || message.completedAt != null) {
+-              streaming.delete(sessionId);
+-              emitProjectActivityEvent();
+-            } else if (previous?.id !== message.id || previous.createdAt !== message.createdAt) {
+-              streaming.set(sessionId, { id: message.id, createdAt: message.createdAt });
+-              emitProjectActivityEvent();
+-            }
+-            emitChat({ type: "message", sessionId, message: message as ChatMessage });
++          "chat.message": (d) => {
++            emitProjectActivityEvent();
++            emitChat({ type: "message", sessionId: d.sessionId, message: d.message as ChatMessage });
+@@ -376 +364,0 @@ export function createEvents(client: WorkspaceClient, machine: string) {
+-            if (!d.busy) streaming.delete(d.sessionId);
+diff --git a/ui/src/markdownNormalization.ts b/ui/src/markdownNormalization.ts
+index 021e2f00..41c3be9e 100644
+--- a/ui/src/markdownNormalization.ts
++++ b/ui/src/markdownNormalization.ts
+@@ -150 +149,0 @@ export function normalizeCurrencyDollars(
+-  if (!text.includes("$")) return text;
+@@ -219 +217,0 @@ export function normalizeCurrencyDollars(
+-  if (!standaloneTriples.size && !escaped.size) return text;
+@@ -308 +305,0 @@ export function normalizeMarkdownForRendering(
+-  if (!source.includes("$") && !source.includes("\\") && !source.includes("\uE200")) return source;

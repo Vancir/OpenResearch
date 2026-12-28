@@ -1,0 +1,9 @@
+{
+  "plan":[{"phase":"build","of":6,"unit":"checks"},{"phase":"setup","of":17,"unit":"checks"},{"phase":"measure","of":18,"unit":"replies"}],
+  "brief":{
+    "question":"Can three source-verified Linux releases deliver identical visible and stored content under paced and burst ACP streams?",
+    "healthy":"Build two UI bundles and three offline Rust releases with four jobs. Then start three isolated local servers with simulated SSH. Each workload runs once per arm. Each reply advances after correctness checks.",
+    "noise":"Rust release linking can be silent for several minutes. The baseline can spend over a minute draining updates. This is a single-block calibration only.",
+    "worth_a_flag":"Hash mismatch, build error, lost socket, missing stable visibility, incorrect text, timeout, or failed history check."
+  }
+}
