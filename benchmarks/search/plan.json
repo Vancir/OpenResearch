@@ -1,0 +1,9 @@
+{
+  "plan": [{"phase":"build","of":6},{"phase":"seed","of":48},{"phase":"measure","of":96}],
+  "brief": {
+    "question":"Does avoiding per-character allocations improve search over a real chat history?",
+    "healthy":"CIS CPU release build reuses the UI. Turns, chats and the orx executable advance individual build steps. Then 48 fixture replies followed by 96 checked requests.",
+    "noise":"Linking the release executable after chats can take minutes without another compiler artifact. Short queries without an index scan more rows.",
+    "worth_a_flag":"Any search mismatch or missing hit, timeout seeding history, or missing executable."
+  }
+}

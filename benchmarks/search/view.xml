@@ -1,0 +1,12 @@
+<signal name="ms" label="请求至读取 JSON（毫秒）" better="lower" />
+<signal name="block" label="区组" />
+<signal name="shape" label="查询" />
+<signal name="order" label="执行顺序" />
+<signal name="label" label="构建" />
+<signal name="hits" label="命中数" />
+<signal name="load" label="每核一分钟负载" />
+<signal name="verified" label="校验通过的请求" />
+<view>
+  <text>回环 HTTP 搜索。两版分别从代理写入同一组 24 条回复，预热查询并验证分页。每种查询执行八对，平衡顺序。计时包括读取响应及解析 JSON。</text>
+  <table name="search" title="搜索耗时" columns="block shape label order ms hits load" last="96" />
+</view>
