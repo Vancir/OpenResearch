@@ -999,22 +999,18 @@ impl KeptLines {
                 self.pending_start += dropped as u64;
             }
             if self.pending_start >= self.skip {
-                if let Some(index) = self.pending[self.scanned..]
-                    .iter()
-                    .position(|byte| *byte == b'\n')
-                {
-                    let end = self.scanned + index;
-                    let line = &self.pending[self.start..end];
-                    self.pending_start += (line.len() + 1) as u64;
-                    self.start = end + 1;
-                    self.scanned = self.start;
+                let mut unseen = &self.pending[self.scanned..];
+                self.scanned += io::BufRead::skip_until(&mut unseen, b'\n')?;
+                if self.scanned > self.start && self.pending[self.scanned - 1] == b'\n' {
+                    let line = &self.pending[self.start..self.scanned - 1];
+                    self.pending_start += (self.scanned - self.start) as u64;
+                    self.start = self.scanned;
                     return Ok(Some((
                         String::from_utf8_lossy(line.strip_suffix(b"\r").unwrap_or(line))
                             .into_owned(),
                         self.pending_start,
                     )));
                 }
-                self.scanned = self.pending.len();
             }
             match self.stdout.chunk().await {
                 Some((offset, bytes)) => {
