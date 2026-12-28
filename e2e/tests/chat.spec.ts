@@ -558,3 +558,47 @@ test('a streamed paragraph becomes a formatted list as the reply grows', async (
   await page.reload()
   await check()
 })
+
+test('a plain reply keeps the selection and follows its first strong character', async ({ page, project, agent }) => {
+  const prompt = 'Show a multilingual result.'
+  const start = '12345'
+  const rest = 'مرحبا بالعالم！ 研究结果 42'
+  const full = start + '6  ' + rest
+  agent.script(prompt, [
+    { say: start },
+    { hold: 'numbers' },
+    { say: '6  ' },
+    { hold: 'spaces' },
+    { say: rest },
+  ])
+  await project.open(page)
+  await send(page, prompt)
+  await agent.reached('numbers')
+  const paragraph = page.locator('.chat-thread .md p')
+  try {
+    await expect(paragraph).toHaveText(start)
+    await paragraph.evaluate(el => {
+      const text = el.firstChild!
+      window.getSelection()!.setBaseAndExtent(text, 1, text, 4)
+    })
+    expect(await page.evaluate(() => window.getSelection()?.toString())).toBe('234')
+  } finally {
+    agent.release('numbers')
+  }
+  await agent.reached('spaces')
+  try {
+    await expect.poll(() => paragraph.textContent()).toBe(start + '6')
+    expect(await page.evaluate(() => window.getSelection()?.toString())).toBe('234')
+  } finally {
+    agent.release('spaces')
+  }
+  await expect.poll(() => paragraph.textContent()).toBe(full)
+  await expect(paragraph).toHaveCSS('direction', 'rtl')
+  await expect(page.getByRole('button', { name: 'Stop', exact: true })).toBeHidden()
+  expect(await page.evaluate(() => window.getSelection()?.toString())).toBe('234')
+  await paragraph.selectText()
+  expect(await page.evaluate(() => window.getSelection()?.toString())).toBe(start + '6 ' + rest)
+  await page.reload()
+  await expect.poll(() => paragraph.textContent()).toBe(full)
+  await expect(paragraph).toHaveCSS('direction', 'rtl')
+})
