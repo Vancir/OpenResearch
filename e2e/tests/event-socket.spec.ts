@@ -452,6 +452,51 @@ test('remote oversized replies append only to clients with the matching snapshot
   }
 })
 
+test('two remote chats can append beyond three MiB without replacing each other', async ({ context, page, agent, launchOrx }) => {
+  test.setTimeout(180_000)
+  const orx = await launchOrx()
+  await orx.onboard()
+  const [remote] = await connect(orx, ['gpu-pool'])
+  const first = await startChat(orx, remote!, 'First')
+  const second = await startChat(orx, remote!, 'Second')
+  const route = `/projects/${first.projectId}/tasks/${first.id}?machine=${remote!.id}`
+  const { window } = await openWindow(context, orx.url + route, [thisComputer(orx), remote!], page)
+  const legacy = await openRawSocket(orx.url)
+  const chunk = '测'.repeat(256 * 1024)
+  const start = Array.from({ length: 4 }, () => ({ say: chunk }))
+  const firstTail = ' 甲完成'
+  const secondTail = ' 乙完成'
+  const appends = () => window.frames(remote!.id).flatMap(frame =>
+    frame.type === 'event' && frame.event === 'chat.message.append'
+      ? [(frame.data as { message: { parts: { text: string }[] } }).message.parts[0]!.text] : [])
+  try {
+    legacy.send({ type: 'subscribe', machine: remote!.id, id: 1, prefixes: true, prefixOverflow: true, prefixParts: true, prefixLarge: true })
+    await expect.poll(() => legacy.states(1)).toContain('ready')
+    agent.script('First large.', [...start, { say: '甲' }, { hold: 'first-large' }, { say: firstTail }])
+    agent.script('Second large.', [...start, { say: '乙' }, { hold: 'second-large' }, { say: secondTail }])
+    await orx.api(first.url + '/message', { text: 'First large.' })
+    await agent.reached('first-large')
+    await expect.poll(() => appends().includes('甲'), { timeout: 60_000 }).toBe(true)
+    await orx.api(second.url + '/message', { text: 'Second large.' })
+    await agent.reached('second-large')
+    await expect.poll(() => appends().includes('乙'), { timeout: 60_000 }).toBe(true)
+    agent.release('first-large')
+    await expect.poll(() => appends().includes(firstTail), { timeout: 60_000 }).toBe(true)
+    agent.release('second-large')
+    await expect.poll(() => appends().includes(secondTail), { timeout: 60_000 }).toBe(true)
+    const full = chunk.repeat(4) + '甲' + firstTail
+    await expect.poll(() => legacy.received.some(frame =>
+      frame.type === 'event' && frame.event === 'chat.message'
+        && (frame.data as { message: { parts: { text?: string }[] } }).message.parts.at(-1)?.text === full)).toBe(true)
+    await expect.poll(() => page.getByRole('feed').evaluate(el =>
+      el.textContent.includes('测'.repeat(1024 * 1024) + '甲 甲完成')), { timeout: 60_000 }).toBe(true)
+    await expect(page.getByRole('button', { name: 'Stop', exact: true })).toBeHidden()
+    expect(window.states(remote!.id)).toEqual(['ready'])
+  } finally {
+    legacy.close()
+  }
+})
+
 test('local text prefixes survive interleaved replies in other chats', async ({ page, project, orx, agent }) => {
   const browser = watchWindow(page)
   const { session } = await orx.api<{ session: { id: string } }>('/api/chat/sessions', { projectId: project.id })

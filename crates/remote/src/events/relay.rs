@@ -14,27 +14,38 @@ use crate::gateway::{RemoteSession, Upstream};
 use system::clock::paced;
 use system::error::{anyhow, bail, Context as _, Error, Result};
 
-pub const PREFIXES_HEADER: &str = "x-orx-text-prefixes";
-pub const LARGE_HEADER: &str = "x-orx-prefix-large";
-pub const PARTS_HEADER: &str = "x-orx-prefix-parts";
-pub const OVERFLOW_HEADER: &str = "x-orx-prefix-overflow";
-
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum PrefixMode {
     Full,
     Recent,
     Extended,
-    Multipart { large: bool },
+    Multipart,
+    Large,
+    Pooled,
 }
 
 impl PrefixMode {
-    pub fn new(prefixes: bool, overflow: bool, parts: bool, large: bool) -> Self {
-        match (prefixes, overflow) {
-            (false, _) => Self::Full,
-            (true, false) => Self::Recent,
-            (true, true) if parts => Self::Multipart { large },
-            (true, true) => Self::Extended,
-        }
+    const HEADERS: [(Self, &'static str); 5] = [
+        (Self::Recent, "x-orx-text-prefixes"),
+        (Self::Extended, "x-orx-prefix-overflow"),
+        (Self::Multipart, "x-orx-prefix-parts"),
+        (Self::Large, "x-orx-prefix-large"),
+        (Self::Pooled, "x-orx-prefix-pool"),
+    ];
+
+    pub fn from_flags(flags: [bool; 5]) -> Self {
+        Self::HEADERS
+            .into_iter()
+            .zip(flags)
+            .take_while(|(_, enabled)| *enabled)
+            .last()
+            .map_or(Self::Full, |((mode, _), _)| mode)
+    }
+
+    pub fn from_headers(headers: &axum::http::HeaderMap) -> Self {
+        Self::from_flags(
+            Self::HEADERS.map(|(_, key)| headers.get(key).is_some_and(|value| value == "1")),
+        )
     }
 }
 
@@ -83,19 +94,9 @@ async fn open(
     let upstream = changes.borrow_and_update().clone();
     let route = upstream.route.as_ref().context("it is not connected")?;
     let mut request = session.events_request(route);
-    if !matches!(prefixes, PrefixMode::Full) {
-        request = request.header(PREFIXES_HEADER, "1");
-        if let PrefixMode::Multipart { large } = prefixes {
-            if large {
-                request = request.header(LARGE_HEADER, "1");
-            }
-            request = request.header(PARTS_HEADER, "1");
-        }
-        if matches!(
-            prefixes,
-            PrefixMode::Extended | PrefixMode::Multipart { .. }
-        ) {
-            request = request.header(OVERFLOW_HEADER, "1");
+    for (mode, key) in PrefixMode::HEADERS {
+        if prefixes >= mode {
+            request = request.header(key, "1");
         }
     }
     let mut connected = session.upstream.subscribe();

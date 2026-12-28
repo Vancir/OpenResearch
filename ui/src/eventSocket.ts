@@ -28,12 +28,15 @@ interface Answer {
 
 const feeds = new Map<EventFeed, () => void>();
 const subscriptions = new Map<number, EventFeed>();
-type Prefix = { session: string; message: string; part: string; text: string; bytes: number; head?: WirePart[] };
+type Prefix = { session: string; message: string; part: string; text: string; bytes: number; pooled: boolean; head?: WirePart[] };
 const RECENT_BYTES = 1024 * 1024;
 const OVERFLOW_BYTES = 3 * RECENT_BYTES;
 const LARGE_BYTES = 8 * RECENT_BYTES;
+const POOL_BYTES = RECENT_BYTES + OVERFLOW_BYTES + LARGE_BYTES;
+const RECENT_COUNT = 8;
+const OVERFLOW_COUNT = 24;
 const prefixes = new Map<number, { recent: Prefix[]; overflow: Prefix[]; large: Prefix[] }>();
-const textOptions = { prefixes: true, prefixOverflow: true, prefixParts: true, prefixLarge: true };
+const textOptions = { prefixes: true, prefixOverflow: true, prefixParts: true, prefixLarge: true, prefixPool: true };
 const answers = new Map<number, Answer>();
 let lastId = 0;
 let socket: WebSocket | null = null;
@@ -231,11 +234,11 @@ function prefixBytes(entries: Prefix[]) {
 }
 
 function spill(overflow: Prefix[], entry: Prefix) {
-  if (overflow.length < 24 && prefixBytes(overflow) + entry.bytes <= OVERFLOW_BYTES) overflow.push(entry);
+  if (overflow.length < OVERFLOW_COUNT && prefixBytes(overflow) + entry.bytes <= OVERFLOW_BYTES) overflow.push(entry);
 }
 
 function restoreMessage(frame: Extract<ServerFrame, { type: "event" }>) {
-  const { message, sessionId, headBytes } = frame.data as UiEventMap["chat.message"] & { headBytes?: number };
+  const { message, sessionId, headBytes, pooled = false } = frame.data as UiEventMap["chat.message"] & { headBytes?: number; pooled?: boolean };
   const { recent, overflow, large } = prefixes.get(frame.id) ?? { recent: [], overflow: [], large: [] };
   const previous = takePrefix(recent, sessionId) ?? takePrefix(overflow, sessionId) ?? takePrefix(large, sessionId);
   const part = message.parts.at(-1);
@@ -256,18 +259,20 @@ function restoreMessage(frame: Extract<ServerFrame, { type: "event" }>) {
     if (!Number.isSafeInteger(headBytes) || headBytes <= 0 || headBytes > LARGE_BYTES) return false;
     priorBytes = headBytes;
     head = message.parts.slice(0, -1);
-    frame.data = { message, sessionId };
   }
+  if (pooled || headBytes !== undefined) frame.data = { message, sessionId };
   if (message.completedAt == null && incoming.length <= LARGE_BYTES - priorBytes) {
     const bytes = priorBytes + new TextEncoder().encode(incoming).byteLength;
-    const entry = { session: sessionId, message: message.id, part: part.id, text: part.text, bytes, head };
+    const entry = { session: sessionId, message: message.id, part: part.id, text: part.text, bytes, head, pooled: append ? previous?.pooled === true : pooled };
     if (bytes > LARGE_BYTES) return true;
-    if (bytes > OVERFLOW_BYTES) {
+    if (entry.pooled) {
+      if (recent.length < RECENT_COUNT + OVERFLOW_COUNT + 1 && prefixBytes(recent) + bytes <= POOL_BYTES) recent.push(entry);
+    } else if (bytes > OVERFLOW_BYTES) {
       large[0] = entry;
     } else if (bytes > RECENT_BYTES) {
       spill(overflow, entry);
     } else {
-      while (recent.length >= 8 || prefixBytes(recent) + bytes > RECENT_BYTES) spill(overflow, recent.shift()!);
+      while (recent.length >= RECENT_COUNT || prefixBytes(recent) + bytes > RECENT_BYTES) spill(overflow, recent.shift()!);
       recent.push(entry);
     }
     prefixes.set(frame.id, { recent, overflow, large });

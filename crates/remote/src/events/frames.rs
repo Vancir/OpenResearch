@@ -20,6 +20,8 @@ pub enum ClientFrame {
         prefix_parts: bool,
         #[serde(default, rename = "prefixLarge")]
         prefix_large: bool,
+        #[serde(default, rename = "prefixPool")]
+        prefix_pool: bool,
     },
     Request {
         id: u64,

@@ -1,8 +1,6 @@
 use super::*;
 use agents::transcript::{WireMessage, WirePart};
-use remote::events::relay::{
-    PrefixMode, LARGE_HEADER, OVERFLOW_HEADER, PARTS_HEADER, PREFIXES_HEADER,
-};
+use remote::events::relay::PrefixMode;
 use serde_json::value::RawValue;
 use system::clock::paced;
 
@@ -12,13 +10,7 @@ pub(super) async fn events(State(state): State<Server>, headers: HeaderMap) -> R
     let Ok(client) = state.runs.event_client() else {
         return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    let enabled = |key: &str| headers.get(key).is_some_and(|value| value == "1");
-    let prefixes = PrefixMode::new(
-        enabled(PREFIXES_HEADER),
-        enabled(OVERFLOW_HEADER),
-        enabled(PARTS_HEADER),
-        enabled(LARGE_HEADER),
-    );
+    let prefixes = PrefixMode::from_headers(&headers);
     let stream = futures::stream::unfold(
         (subscribe(&state, prefixes), client),
         |(mut rx, client)| async move {
@@ -62,23 +54,12 @@ pub(super) fn subscribe(state: &Server, prefixes: PrefixMode) -> Subscription {
     tokio::spawn(event_loop(tx, engine, runs));
     Subscription {
         rx,
-        prefixes: match prefixes {
-            PrefixMode::Full => None,
-            PrefixMode::Recent => Some(Prefixes {
-                limit: RECENT_BYTES,
-                ..Default::default()
-            }),
-            PrefixMode::Extended | PrefixMode::Multipart { .. } => Some(Prefixes {
-                multipart: matches!(prefixes, PrefixMode::Multipart { .. }),
-                limit: if matches!(prefixes, PrefixMode::Multipart { large: true }) {
-                    LARGE_BYTES
-                } else {
-                    OVERFLOW_BYTES
-                },
-                overflow: Some(Vec::new()),
-                ..Default::default()
-            }),
-        },
+        prefixes: (prefixes != PrefixMode::Full).then(|| Prefixes {
+            mode: prefixes,
+            recent: Vec::new(),
+            overflow: Vec::new(),
+            large: None,
+        }),
     }
 }
 
@@ -253,16 +234,26 @@ const RECENT_BYTES: usize = 1024 * 1024;
 const OVERFLOW_BYTES: usize = 3 * RECENT_BYTES;
 const LARGE_BYTES: usize = 8 * RECENT_BYTES;
 
-#[derive(Default)]
+const POOL_BYTES: usize = RECENT_BYTES + OVERFLOW_BYTES + LARGE_BYTES;
+const RECENT_COUNT: usize = 8;
+const OVERFLOW_COUNT: usize = 24;
+
 struct Prefixes {
-    limit: usize,
+    mode: PrefixMode,
     large: Option<Prefix>,
-    multipart: bool,
     recent: Vec<Prefix>,
-    overflow: Option<Vec<Prefix>>,
+    overflow: Vec<Prefix>,
 }
 
 impl Prefixes {
+    fn limit(&self) -> usize {
+        match self.mode {
+            PrefixMode::Full | PrefixMode::Recent => RECENT_BYTES,
+            PrefixMode::Extended | PrefixMode::Multipart => OVERFLOW_BYTES,
+            PrefixMode::Large | PrefixMode::Pooled => LARGE_BYTES,
+        }
+    }
+
     fn take(&mut self, session: &str) -> Option<Prefix> {
         if self.large.as_ref().is_some_and(|p| p.session == session) {
             return self.large.take();
@@ -273,20 +264,27 @@ impl Prefixes {
                 .position(|p| p.session == session)
                 .map(|i| entries.remove(i))
         };
-        take(&mut self.recent).or_else(|| self.overflow.as_mut().and_then(take))
+        take(&mut self.recent).or_else(|| take(&mut self.overflow))
     }
 
     fn spill(&mut self, entry: Prefix) {
-        if let Some(entries) = &mut self.overflow {
-            if entries.len() < 24
-                && entries.iter().map(|p| p.bytes).sum::<usize>() + entry.bytes <= OVERFLOW_BYTES
-            {
-                entries.push(entry);
-            }
+        if self.mode >= PrefixMode::Extended
+            && self.overflow.len() < OVERFLOW_COUNT
+            && self.overflow.iter().map(|p| p.bytes).sum::<usize>() + entry.bytes <= OVERFLOW_BYTES
+        {
+            self.overflow.push(entry);
         }
     }
 
     fn insert(&mut self, entry: Prefix) {
+        if self.mode == PrefixMode::Pooled {
+            if self.recent.len() < RECENT_COUNT + OVERFLOW_COUNT + 1
+                && self.recent.iter().map(|p| p.bytes).sum::<usize>() + entry.bytes <= POOL_BYTES
+            {
+                self.recent.push(entry);
+            }
+            return;
+        }
         if entry.bytes > OVERFLOW_BYTES {
             self.large = Some(entry);
             return;
@@ -294,7 +292,7 @@ impl Prefixes {
         if entry.bytes > RECENT_BYTES {
             return self.spill(entry);
         }
-        while self.recent.len() >= 8
+        while self.recent.len() >= RECENT_COUNT
             || self.recent.iter().map(|p| p.bytes).sum::<usize>() + entry.bytes > RECENT_BYTES
         {
             let oldest = self.recent.remove(0);
@@ -348,7 +346,7 @@ fn append_data(previous: &Arc<UiEvent>, event: &UiEvent) -> Option<Box<RawValue>
         completed_at: message.completed_at,
         parent_id: message.parent_id.clone(),
     };
-    Some(message_frame(session_id, &delta, "chat.message.append", None)?.data)
+    Some(message_frame(session_id, &delta, "chat.message.append", None, false)?.data)
 }
 
 fn incremental(event: &Arc<UiEvent>, cache: &mut Prefixes) -> Option<TaggedEvent> {
@@ -361,9 +359,7 @@ fn incremental(event: &Arc<UiEvent>, cache: &mut Prefixes) -> Option<TaggedEvent
         if matches!(event.as_ref(), UiEvent::ResyncRequired {}) {
             cache.recent.clear();
             cache.large = None;
-            if let Some(entries) = &mut cache.overflow {
-                entries.clear();
-            }
+            cache.overflow.clear();
         }
         return tagged(event);
     };
@@ -378,7 +374,7 @@ fn incremental(event: &Arc<UiEvent>, cache: &mut Prefixes) -> Option<TaggedEvent
     else {
         return tagged(event);
     };
-    if text.len() > cache.limit || (!preceding.is_empty() && !cache.multipart) {
+    if text.len() > cache.limit() || (!preceding.is_empty() && cache.mode < PrefixMode::Multipart) {
         return tagged(event);
     }
     let head_bytes = if preceding.is_empty() {
@@ -399,7 +395,7 @@ fn incremental(event: &Arc<UiEvent>, cache: &mut Prefixes) -> Option<TaggedEvent
         Some(head.len())
     };
     let bytes = text.len() + head_bytes.unwrap_or(0);
-    if bytes > cache.limit {
+    if bytes > cache.limit() {
         return tagged(event);
     }
     let append = prior.and_then(|p| {
@@ -415,8 +411,15 @@ fn incremental(event: &Arc<UiEvent>, cache: &mut Prefixes) -> Option<TaggedEvent
             data: data.clone(),
         })
     });
-    let frame =
-        append.or_else(|| message_frame(session_id, message, "chat.message", head_bytes))?;
+    let frame = append.or_else(|| {
+        message_frame(
+            session_id,
+            message,
+            "chat.message",
+            head_bytes,
+            cache.mode == PrefixMode::Pooled,
+        )
+    })?;
     if message.completed_at.is_none() {
         cache.insert(Prefix {
             session: session_id.clone(),
@@ -432,6 +435,7 @@ fn message_frame(
     message: &WireMessage,
     event: &str,
     head_bytes: Option<usize>,
+    pooled: bool,
 ) -> Option<TaggedEvent> {
     #[derive(serde::Serialize)]
     #[serde(rename_all = "camelCase")]
@@ -440,12 +444,15 @@ fn message_frame(
         message: &'a WireMessage,
         #[serde(skip_serializing_if = "Option::is_none")]
         head_bytes: Option<usize>,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        pooled: bool,
     }
 
     match serde_json::value::to_raw_value(&Data {
         session_id,
         message,
         head_bytes,
+        pooled,
     }) {
         Ok(data) => Some(TaggedEvent {
             event: event.into(),
@@ -465,7 +472,7 @@ fn tagged(event: &UiEvent) -> Option<TaggedEvent> {
         ..
     } = event
     {
-        return message_frame(session_id, message, "chat.message", None);
+        return message_frame(session_id, message, "chat.message", None, false);
     }
     match serde_json::to_string(event).and_then(|event| serde_json::from_str(&event)) {
         Ok(tagged) => Some(tagged),

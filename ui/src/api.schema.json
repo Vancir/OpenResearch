@@ -8369,6 +8369,10 @@
               "type": "boolean",
               "default": false
             },
+            "prefixPool": {
+              "type": "boolean",
+              "default": false
+            },
             "type": {
               "type": "string",
               "const": "subscribe"
