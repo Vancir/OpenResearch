@@ -1,0 +1,14 @@
+<signal name="verified" label="已核对排版次数" />
+<signal name="mode" label="变体" />
+<signal name="round" label="轮次" />
+<signal name="kib" label="正文 KiB" />
+<signal name="same" label="采样坐标及尺寸相同" />
+<signal name="height" label="高度（像素）" />
+<signal name="width" label="宽度（像素）" />
+<signal name="buildMs" label="写入（毫秒）" better="lower" />
+<signal name="layoutMs" label="排版（毫秒）" better="lower" />
+<signal name="totalMs" label="写入及排版（毫秒）" better="lower" />
+<view headline="verified">
+  <text>replace、appendData、appendNode 只计最后 16 KiB 的更新，其他条件测整段排版。正文逐字校验，几何检查覆盖宽高和 17 个字符位置。各尺寸正反序各一次，不测应用端到端延迟。</text>
+  <table name="layout" title="Chromium 排版" columns="kib round mode same totalMs layoutMs buildMs height width" last="60" />
+</view>

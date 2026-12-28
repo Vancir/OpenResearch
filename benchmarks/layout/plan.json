@@ -1,0 +1,9 @@
+{
+  "plan":[{"phase":"setup","of":1,"unit":"browsers"},{"phase":"measure","of":60,"unit":"layouts"}],
+  "brief":{
+    "question":"Which text layout changes reduce Chromium layout cost while preserving sampled geometry?",
+    "healthy":"Three sizes and ten modes, forward and reverse. Text must match. Geometry differences rule out direct substitution.",
+    "noise":"Time increases with size. Compare only within size, round and cold vs final 16 KiB update. Submillisecond insertion times can read zero.",
+    "worth_a_flag":"Content mismatch, unstable baseline geometry or browser errors."
+  }
+}
