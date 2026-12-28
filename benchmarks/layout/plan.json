@@ -1,9 +1,9 @@
 {
-  "plan":[{"phase":"setup","of":1,"unit":"browsers"},{"phase":"measure","of":60,"unit":"layouts"}],
+  "plan":[{"phase":"setup","of":1,"unit":"browsers"},{"phase":"directions","of":28,"unit":"texts"},{"phase":"measure","of":18,"unit":"updates"}],
   "brief":{
-    "question":"Which text layout changes reduce Chromium layout cost while preserving sampled geometry?",
-    "healthy":"Three sizes and ten modes, forward and reverse. Text must match. Geometry differences rule out direct substitution.",
-    "noise":"Time increases with size. Compare only within size, round and cold vs final 16 KiB update. Submillisecond insertion times can read zero.",
-    "worth_a_flag":"Content mismatch, unstable baseline geometry or browser errors."
+    "question":"Does unicode-bidi plaintext cause long paragraph layout to scale poorly? Do isolate and dir auto preserve glyph positions?",
+    "healthy":"28 direction cases. Three modes at 64, 320 and 1040 KiB in forward and reverse order. All text must match.",
+    "noise":"Prefix and final update are timed separately. Geometry is verified after timing.",
+    "worth_a_flag":"Nonzero mismatches require investigation before using the change. Any text loss or baseline geometry change is a failure."
   }
 }

@@ -2,21 +2,29 @@ import json
 import sys
 from pathlib import Path
 
-records = [json.loads(s[8:]) for s in Path(sys.argv[1]).read_text().splitlines() if s.startswith('::orx:: ')]
+lines = Path(sys.argv[1]).read_text().splitlines()
+records = [json.loads(s[8:]) for s in lines if s.startswith('::orx:: ')]
+checks = [r['m'] for r in records if 'checks' in r.get('m',{})]
+assert [r['checks'] for r in checks]==list(range(1,29))
+differences = [s for s in lines if s.startswith('DIFFERENCE ')]
+assert checks[-1]['mismatches']==len(differences)
+print('Direction cases',len(checks),'variant differences',len(differences))
+for s in differences:
+    print(s)
 rows = [r['m'] for r in records if r.get('row')=='layout']
-modes = ['base','breakWord','auto','speed','nodes','spans','normal','replace','appendData','appendNode']
+modes = ['plaintext','isolate','append']
 smoke = '--smoke' in sys.argv[2:]
 sizes = [64] if smoke else [64,320,1040]
 rounds = 1 if smoke else 2
 assert len(rows)==len(modes)*len(sizes)*rounds
 assert [r['m']['verified'] for r in records if 'verified' in r.get('m',{})]==list(range(1,len(rows)+1))
 for size in sizes:
-    cells = [row for row in rows if row['kib']==size]
-    print('KiB',size,'mode geometry total_ms_by_round')
+    print('KiB',size,'mode prefix_ms update_ms baseline_over_update')
     for i in range(rounds):
-        assert [r['mode'] for r in cells if r['round']==i]==(modes[::-1] if i else modes)
-    for mode in modes:
-        selected = [r for r in cells if r['mode']==mode]
-        assert len(selected)==rounds
-        assert all(abs(r['totalMs']-r['layoutMs']-r['buildMs'])<1e-5 for r in selected)
-        print(mode, min(r['same'] for r in selected), *(round(r['totalMs'],2) for r in selected))
+        cell = [r for r in rows if r['kib']==size and r['round']==i]
+        assert [r['mode'] for r in cell]==(modes[::-1] if i else modes)
+        assert all(r['same']==1 for r in cell)
+        assert len({r['height'] for r in cell})==1
+        base = next(r for r in cell if r['mode']=='plaintext')
+        for r in cell:
+            print(r['mode'],round(r['prefixMs'],2),round(r['updateMs'],2),round(base['updateMs']/r['updateMs'],2))

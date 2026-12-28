@@ -1,14 +1,14 @@
-<signal name="verified" label="已核对排版次数" />
-<signal name="mode" label="变体" />
+<signal name="verified" label="已核对排版" />
+<signal name="checks" label="已核对文本" />
+<signal name="mismatches" label="方向或字形位置差异" better="lower" />
+<signal name="mode" label="模式" />
 <signal name="round" label="轮次" />
 <signal name="kib" label="正文 KiB" />
-<signal name="same" label="采样坐标及尺寸相同" />
+<signal name="same" label="采样坐标和尺寸相同" />
 <signal name="height" label="高度（像素）" />
-<signal name="width" label="宽度（像素）" />
-<signal name="buildMs" label="写入（毫秒）" better="lower" />
-<signal name="layoutMs" label="排版（毫秒）" better="lower" />
-<signal name="totalMs" label="写入及排版（毫秒）" better="lower" />
+<signal name="prefixMs" label="前缀排版（毫秒）" better="lower" />
+<signal name="updateMs" label="末段更新（毫秒）" better="lower" />
 <view headline="verified">
-  <text>replace、appendData、appendNode 只计最后 16 KiB 的更新，其他条件测整段排版。正文逐字校验，几何检查覆盖宽高和 17 个字符位置。各尺寸正反序各一次，不测应用端到端延迟。</text>
-  <table name="layout" title="Chromium 排版" columns="kib round mode same totalMs layoutMs buildMs height width" last="60" />
+  <text>独立 Chromium 页面，模拟聊天段落的双向文字样式。方向检查覆盖两种界面方向。长段落先写入前缀，再追加 16 KiB。</text>
+  <table name="layout" title="段落排版" columns="kib round mode same height prefixMs updateMs" last="18" />
 </view>
