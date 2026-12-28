@@ -1,5 +1,6 @@
 use super::*;
-use remote::events::relay::{PrefixMode, OVERFLOW_HEADER, PREFIXES_HEADER};
+use agents::transcript::WireMessage;
+use remote::events::relay::{PrefixMode, OVERFLOW_HEADER, PARTS_HEADER, PREFIXES_HEADER};
 use serde_json::value::RawValue;
 use system::clock::paced;
 
@@ -10,7 +11,11 @@ pub(super) async fn events(State(state): State<Server>, headers: HeaderMap) -> R
         return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
     let enabled = |key: &str| headers.get(key).is_some_and(|value| value == "1");
-    let prefixes = PrefixMode::new(enabled(PREFIXES_HEADER), enabled(OVERFLOW_HEADER));
+    let prefixes = PrefixMode::new(
+        enabled(PREFIXES_HEADER),
+        enabled(OVERFLOW_HEADER),
+        enabled(PARTS_HEADER),
+    );
     let stream = futures::stream::unfold(
         (subscribe(&state, prefixes), client),
         |(mut rx, client)| async move {
@@ -57,7 +62,8 @@ pub(super) fn subscribe(state: &Server, prefixes: PrefixMode) -> Subscription {
         prefixes: match prefixes {
             PrefixMode::Full => None,
             PrefixMode::Recent => Some(Prefixes::default()),
-            PrefixMode::Extended => Some(Prefixes {
+            PrefixMode::Extended | PrefixMode::Multipart => Some(Prefixes {
+                multipart: matches!(prefixes, PrefixMode::Multipart),
                 recent: Vec::new(),
                 overflow: Some(Vec::new()),
             }),
@@ -231,6 +237,13 @@ struct Prefix {
     message: String,
     part: String,
     text: String,
+    head: Vec<u8>,
+}
+
+impl Prefix {
+    fn bytes(&self) -> usize {
+        self.head.len() + self.text.len()
+    }
 }
 
 const RECENT_BYTES: usize = 1024 * 1024;
@@ -238,6 +251,7 @@ const OVERFLOW_BYTES: usize = 3 * RECENT_BYTES;
 
 #[derive(Default)]
 struct Prefixes {
+    multipart: bool,
     recent: Vec<Prefix>,
     overflow: Option<Vec<Prefix>>,
 }
@@ -256,7 +270,7 @@ impl Prefixes {
     fn spill(&mut self, entry: Prefix) {
         if let Some(entries) = &mut self.overflow {
             if entries.len() < 24
-                && entries.iter().map(|p| p.text.len()).sum::<usize>() + entry.text.len()
+                && entries.iter().map(Prefix::bytes).sum::<usize>() + entry.bytes()
                     <= OVERFLOW_BYTES
             {
                 entries.push(entry);
@@ -265,12 +279,11 @@ impl Prefixes {
     }
 
     fn insert(&mut self, entry: Prefix) {
-        if entry.text.len() > RECENT_BYTES {
+        if entry.bytes() > RECENT_BYTES {
             return self.spill(entry);
         }
         while self.recent.len() >= 8
-            || self.recent.iter().map(|p| p.text.len()).sum::<usize>() + entry.text.len()
-                > RECENT_BYTES
+            || self.recent.iter().map(Prefix::bytes).sum::<usize>() + entry.bytes() > RECENT_BYTES
         {
             let oldest = self.recent.remove(0);
             self.spill(oldest);
@@ -294,7 +307,7 @@ fn incremental(event: &UiEvent, cache: &mut Prefixes) -> Option<TaggedEvent> {
         return tagged(event);
     };
     let prior = cache.take(session_id);
-    let [part] = message.parts.as_slice() else {
+    let Some((part, preceding)) = message.parts.split_last() else {
         return tagged(event);
     };
     let Some(text) = part
@@ -307,23 +320,47 @@ fn incremental(event: &UiEvent, cache: &mut Prefixes) -> Option<TaggedEvent> {
     if text.len() > RECENT_BYTES && (cache.overflow.is_none() || text.len() > OVERFLOW_BYTES) {
         return tagged(event);
     }
-    let (tagged, full) = match prior
-        .filter(|p| p.message == message.id && p.part == part.id && text.starts_with(&p.text))
-    {
+    let head = if preceding.is_empty() {
+        Vec::new()
+    } else if cache.multipart {
+        match serde_json::to_vec(preceding) {
+            Ok(head) if head.len() + text.len() <= OVERFLOW_BYTES => head,
+            Ok(_) => return tagged(event),
+            Err(error) => {
+                eprintln!("orx up: could not encode the preceding message parts: {error}");
+                return tagged(event);
+            }
+        }
+    } else {
+        return tagged(event);
+    };
+    let (tagged, full) = match prior.filter(|p| {
+        p.message == message.id && p.part == part.id && p.head == head && text.starts_with(&p.text)
+    }) {
         Some(p) => {
-            let mut delta = message.clone();
-            let full = delta.parts[0]
-                .text
-                .replace(text[p.text.len()..].to_owned())?;
-            let mut tagged = tagged(&UiEvent::ChatMessage {
-                session_id: session_id.clone(),
-                message: delta,
-            })?;
-            tagged.event = "chat.message.append".into();
-            (tagged, full)
+            let mut tail = part.clone();
+            let full = tail.text.replace(text[p.text.len()..].to_owned())?;
+            let delta = WireMessage {
+                id: message.id.clone(),
+                role: message.role.clone(),
+                parts: vec![tail],
+                created_at: message.created_at,
+                completed_at: message.completed_at,
+                parent_id: message.parent_id.clone(),
+            };
+            (
+                message_frame(session_id, &delta, "chat.message.append", None)?,
+                full,
+            )
         }
         None if message.completed_at.is_some() => return tagged(event),
-        None => (tagged(event)?, text.to_owned()),
+        None => {
+            let bytes = (!head.is_empty()).then_some(head.len());
+            (
+                message_frame(session_id, message, "chat.message", bytes)?,
+                text.to_owned(),
+            )
+        }
     };
     if message.completed_at.is_none() {
         cache.insert(Prefix {
@@ -331,9 +368,41 @@ fn incremental(event: &UiEvent, cache: &mut Prefixes) -> Option<TaggedEvent> {
             message: message.id.clone(),
             part: part.id.clone(),
             text: full,
+            head,
         });
     }
     Some(tagged)
+}
+
+fn message_frame(
+    session_id: &str,
+    message: &WireMessage,
+    event: &str,
+    head_bytes: Option<usize>,
+) -> Option<TaggedEvent> {
+    #[derive(serde::Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Data<'a> {
+        session_id: &'a str,
+        message: &'a WireMessage,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        head_bytes: Option<usize>,
+    }
+
+    match serde_json::value::to_raw_value(&Data {
+        session_id,
+        message,
+        head_bytes,
+    }) {
+        Ok(data) => Some(TaggedEvent {
+            event: event.into(),
+            data,
+        }),
+        Err(error) => {
+            eprintln!("orx up: could not encode a chat message: {error}");
+            None
+        }
+    }
 }
 
 fn tagged(event: &UiEvent) -> Option<TaggedEvent> {

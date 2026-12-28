@@ -1,4 +1,4 @@
-import type { ClientFrame, ServerFrame, UiEventMap } from "./api.gen";
+import type { ClientFrame, ServerFrame, UiEventMap, WirePart } from "./api.gen";
 
 const REOPEN_AFTER_MS = 3_000;
 const HELLO_WITHIN_MS = 10_000;
@@ -28,7 +28,7 @@ interface Answer {
 
 const feeds = new Map<EventFeed, () => void>();
 const subscriptions = new Map<number, EventFeed>();
-type Prefix = { session: string; message: string; part: string; text: string; bytes: number };
+type Prefix = { session: string; message: string; part: string; text: string; bytes: number; head?: WirePart[] };
 const RECENT_BYTES = 1024 * 1024;
 const OVERFLOW_BYTES = 3 * RECENT_BYTES;
 const prefixes = new Map<number, { recent: Prefix[]; overflow: Prefix[] }>();
@@ -146,7 +146,7 @@ function connect() {
 
   attempt.onopen = () => {
     send({ type: "hello" });
-    if (startup) send({ type: "subscribe", id: startup.id, machine: "local", prefixes: true, prefixOverflow: true });
+    if (startup) send({ type: "subscribe", id: startup.id, machine: "local", prefixes: true, prefixOverflow: true, prefixParts: true });
     if (!usesSources) for (const feed of feeds.keys()) subscribe(feed);
   };
 
@@ -233,23 +233,32 @@ function spill(overflow: Prefix[], entry: Prefix) {
 }
 
 function restoreMessage(frame: Extract<ServerFrame, { type: "event" }>) {
-  const { message, sessionId } = frame.data as UiEventMap["chat.message"];
+  const { message, sessionId, headBytes } = frame.data as UiEventMap["chat.message"] & { headBytes?: number };
   const { recent, overflow } = prefixes.get(frame.id) ?? { recent: [], overflow: [] };
   const previous = takePrefix(recent, sessionId) ?? takePrefix(overflow, sessionId);
-  const part = message.parts.at(0);
+  const part = message.parts.at(-1);
   const append = frame.event === "chat.message.append";
-  if (message.role !== "assistant" || message.parts.length !== 1 || part?.type !== "text" || part.text == null) return !append;
+  if (message.role !== "assistant" || part?.type !== "text" || part.text == null) return !append;
   const incoming = part.text;
+  let head: WirePart[] | undefined;
   let priorBytes = 0;
   if (append) {
-    if (!previous || previous.message !== message.id || previous.part !== part.id) return false;
+    if (message.parts.length !== 1 || !previous || previous.message !== message.id || previous.part !== part.id) return false;
     priorBytes = previous.bytes;
+    head = previous.head;
+    if (head) message.parts = [...head, part];
     part.text = previous.text + incoming;
     frame.event = "chat.message";
+  } else if (message.parts.length > 1) {
+    if (headBytes === undefined) return true;
+    if (!Number.isSafeInteger(headBytes) || headBytes <= 0 || headBytes > OVERFLOW_BYTES) return false;
+    priorBytes = headBytes;
+    head = message.parts.slice(0, -1);
+    frame.data = { message, sessionId };
   }
   if (message.completedAt == null && incoming.length <= OVERFLOW_BYTES - priorBytes) {
     const bytes = priorBytes + new TextEncoder().encode(incoming).byteLength;
-    const entry = { session: sessionId, message: message.id, part: part.id, text: part.text, bytes };
+    const entry = { session: sessionId, message: message.id, part: part.id, text: part.text, bytes, head };
     if (bytes > RECENT_BYTES) {
       spill(overflow, entry);
     } else {
@@ -270,7 +279,7 @@ function subscribe(feed: EventFeed) {
     if (subscriptions.delete(id)) send({ type: "unsubscribe", id });
   });
   if (!pending) {
-    send({ type: "subscribe", id, machine: feed.machine, prefixes: true, prefixOverflow: true });
+    send({ type: "subscribe", id, machine: feed.machine, prefixes: true, prefixOverflow: true, prefixParts: true });
     return;
   }
   startup = undefined;

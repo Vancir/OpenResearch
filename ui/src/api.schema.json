@@ -8361,6 +8361,10 @@
               "type": "boolean",
               "default": false
             },
+            "prefixParts": {
+              "type": "boolean",
+              "default": false
+            },
             "type": {
               "type": "string",
               "const": "subscribe"

@@ -314,6 +314,56 @@ test('remote text appends reach the workspace and gateway while plain subscriber
   }
 })
 
+test('remote appends reuse reasoning and tool parts and restart from a snapshot on reload', async ({ context, page, agent, launchOrx }) => {
+  test.setTimeout(120_000)
+  const orx = await launchOrx()
+  await orx.onboard()
+  const [remote] = await connect(orx, ['gpu-parts'])
+  const chat = await startChat(orx, remote!, 'Multipart')
+  const route = `/projects/${chat.projectId}/tasks/${chat.id}?machine=${remote!.id}`
+  const { window } = await openWindow(context, orx.url + route, [thisComputer(orx), remote!], page)
+  const legacy = await openRawSocket(orx.url)
+  const thought = '核对单位 🌱'
+  const plan = 'Convert millimetres'
+  const start = '结果是'
+  const more = ' 三厘米'
+  const next = ' 即'
+  const end = ' 三十毫米'
+  const has = (event: string, text: string, excluded: string[]) => window.frames(remote!.id).some((f) => {
+    if (f.type !== 'event' || f.event !== event) return false
+    const data = JSON.stringify(f.data)
+    return data.includes(text) && excluded.every((s) => !data.includes(s))
+  })
+  try {
+    legacy.send({ type: 'subscribe', id: 1, machine: remote!.id, prefixes: true, prefixOverflow: true })
+    await expect.poll(() => legacy.states(1)).toContain('ready')
+    agent.script('Measure it.', [
+      { think: thought }, { plan }, { say: start }, { say: more }, { hold: 'reload-parts' }, { say: next }, { say: end },
+    ])
+    await orx.api(chat.url + '/message', { text: 'Measure it.' })
+    await agent.reached('reload-parts')
+    await expect(page.getByText(start + more, { exact: true })).toBeVisible()
+    expect(has('chat.message.append', more, [thought, plan, start])).toBe(true)
+    await page.reload()
+    await expect(page.getByText(start + more, { exact: true })).toBeVisible()
+    await expect.poll(() => window.states(remote!.id)).toEqual(['ready', 'ready'])
+    agent.release('reload-parts')
+    const full = start + more + next + end
+    await expect(page.getByText(full, { exact: true })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Stop', exact: true })).toBeHidden()
+    expect(has('chat.message', start + more + next, [end])).toBe(true)
+    expect(has('chat.message.append', end, [thought, plan, start])).toBe(true)
+    await expect.poll(() => legacy.received.some((f) => f.type === 'event' && f.event === 'chat.message'
+      && [thought, plan, full].every((s) => JSON.stringify(f.data).includes(s)))).toBe(true)
+    expect(legacy.received.some((f) => f.type === 'event' && f.event === 'chat.message.append')).toBe(false)
+    expect(window.states(remote!.id)).toEqual(['ready', 'ready'])
+    await page.reload()
+    await expect(page.getByText(full, { exact: true })).toBeVisible()
+  } finally {
+    legacy.close()
+  }
+})
+
 test('remote prefix overflow preserves the foreground reply across a large background stream', async ({ context, page, agent, launchOrx }) => {
   test.setTimeout(120_000)
   const orx = await launchOrx()

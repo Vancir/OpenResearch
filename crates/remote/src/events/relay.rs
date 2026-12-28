@@ -15,6 +15,7 @@ use system::clock::paced;
 use system::error::{anyhow, bail, Context as _, Error, Result};
 
 pub const PREFIXES_HEADER: &str = "x-orx-text-prefixes";
+pub const PARTS_HEADER: &str = "x-orx-prefix-parts";
 pub const OVERFLOW_HEADER: &str = "x-orx-prefix-overflow";
 
 #[derive(Clone, Copy)]
@@ -22,13 +23,15 @@ pub enum PrefixMode {
     Full,
     Recent,
     Extended,
+    Multipart,
 }
 
 impl PrefixMode {
-    pub fn new(prefixes: bool, overflow: bool) -> Self {
+    pub fn new(prefixes: bool, overflow: bool, parts: bool) -> Self {
         match (prefixes, overflow) {
             (false, _) => Self::Full,
             (true, false) => Self::Recent,
+            (true, true) if parts => Self::Multipart,
             (true, true) => Self::Extended,
         }
     }
@@ -81,7 +84,10 @@ async fn open(
     let mut request = session.events_request(route);
     if !matches!(prefixes, PrefixMode::Full) {
         request = request.header(PREFIXES_HEADER, "1");
-        if matches!(prefixes, PrefixMode::Extended) {
+        if matches!(prefixes, PrefixMode::Multipart) {
+            request = request.header(PARTS_HEADER, "1");
+        }
+        if matches!(prefixes, PrefixMode::Extended | PrefixMode::Multipart) {
             request = request.header(OVERFLOW_HEADER, "1");
         }
     }
