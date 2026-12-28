@@ -22,11 +22,18 @@ for line in Path(sys.argv[1]).read_text().splitlines():
             assert inputs[r['index']][:2] == key[1:]
             rows[key] = r
 
-assert len(bundles) == 1 and len(rows) == len(inputs) == 108
-assert {r['index'] for r in rows.values()} == set(range(108))
+assert len(bundles) == 1 and len(rows) == len(inputs) == 126
+assert {r['index'] for r in rows.values()} == set(range(126))
 assert len({v[2] for v in inputs.values() if v[0].startswith('mixed')}) == 1
+assert len({v[2:] for v in inputs.values() if v[0].startswith('long')}) == 1
+for row in rows.values():
+    if row['shape'].startswith('long'):
+        assert (row['size'], row['n']) == (1024, 320)
+        assert row['pace'] == (10 if row['shape']=='longPaced' else 0)
+        if row['pace']:
+            assert row['outputSpan'] >= 3000
 print('shape metric controls_ms candidate_ms median_saved_ms control_gap_ms median_gain_pct wins')
-for shape in ('tinyPaced', 'longBurst', 'mixedBody', 'mixedPlan', 'mixedThought', 'mixedBurst'):
+for shape in ('tinyPaced', 'longBurst', 'longPaced', 'mixedBody', 'mixedPlan', 'mixedThought', 'mixedBurst'):
     assert len({v[2:] for v in inputs.values() if v[0] == shape}) == 1
     for metric in ('sendToSocket', 'socketToCommit', 'sendToSeen', 'sendToStable'):
         values = []
@@ -35,3 +42,9 @@ for shape in ('tinyPaced', 'longBurst', 'mixedBody', 'mixedPlan', 'mixedThought'
             control = (a + r) / 2
             values.append((control, n, control - n, abs(a - r), 100 * (control - n) / control if control else float('nan')))
         print(shape, metric, *(round(median(col), 2) for col in zip(*values)), sum(v[2] > 0 for v in values))
+
+print('shape service output_span_ms first_seen_ms stable_ms after_output_low_ms after_output_high_ms')
+for shape in ('longBurst','longPaced'):
+    for label in ('immediate','replica','nodelay'):
+        samples = [rows[b,shape,label] for b in range(6)]
+        print(shape, label, *(round(median(r[key] for r in samples),2) for key in ('outputSpan','sendToSeen','sendToStable','afterOutputLower','afterOutputUpper')))

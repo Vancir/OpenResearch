@@ -10,6 +10,7 @@ export const variants = {
 const inputs = [
   ['tinyPaced',4,256,10],
   ['longBurst',320,1024,0],
+  ['longPaced',320,1024,10],
   ['mixedBurst',64,1024,0],
   ['mixedThought',64,1024,0],
   ['mixedPlan',64,1024,0],
