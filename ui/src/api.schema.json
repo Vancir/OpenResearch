@@ -8357,6 +8357,10 @@
               "type": "boolean",
               "default": false
             },
+            "prefixOverflow": {
+              "type": "boolean",
+              "default": false
+            },
             "type": {
               "type": "string",
               "const": "subscribe"

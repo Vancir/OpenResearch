@@ -314,6 +314,44 @@ test('remote text appends reach the workspace and gateway while plain subscriber
   }
 })
 
+test('remote prefix overflow preserves the foreground reply across a large background stream', async ({ context, page, agent, launchOrx }) => {
+  test.setTimeout(120_000)
+  const orx = await launchOrx()
+  await orx.onboard()
+  const [remote] = await connect(orx, ['gpu-overflow'])
+  const chat = await startChat(orx, remote!, 'Foreground')
+  const other = await startChat(orx, remote!, 'Background')
+  const route = `/projects/${chat.projectId}/tasks/${chat.id}`
+  const { window } = await openWindow(context, `${orx.url}${route}?machine=${remote!.id}`, [thisComputer(orx), remote!], page)
+  const legacy = await openRawSocket(orx.url)
+  const start = '前台消息 🌱'
+  const end = ' 完成甲'
+  const chunk = '🌿'.repeat(128 * 1024)
+  try {
+    legacy.send({ type: 'subscribe', id: 1, machine: remote!.id, prefixes: true })
+    await expect.poll(() => legacy.states(1)).toContain('ready')
+    agent.script('Foreground text.', [{ say: start }, { hold: 'foreground' }, { say: end }])
+    agent.script('Background text.', [{ say: chunk }, { say: chunk }, { say: '越界' }, { say: ' 完成乙' }])
+    await orx.api(chat.url + '/message', { text: 'Foreground text.' })
+    await agent.reached('foreground')
+    await expect(page.getByText(start, { exact: true })).toBeVisible()
+    await orx.api(other.url + '/message', { text: 'Background text.' })
+    const appended = (text: string) => window.frames(remote!.id).some((f) =>
+      f.type === 'event' && f.event === 'chat.message.append' && JSON.stringify(f.data).includes(text))
+    await expect.poll(() => appended(' 完成乙')).toBe(true)
+    agent.release('foreground')
+    await expect(page.getByText(start + end, { exact: true })).toBeVisible()
+    expect(appended(end)).toBe(true)
+    expect(window.states(remote!.id)).toEqual(['ready'])
+    for (const text of [chunk + chunk + '越界 完成乙', start + end]) {
+      await expect.poll(() => legacy.received.some((f) =>
+        f.type === 'event' && f.event === 'chat.message' && JSON.stringify(f.data).includes(text))).toBe(true)
+    }
+  } finally {
+    legacy.close()
+  }
+})
+
 test('local text prefixes survive interleaved replies in other chats', async ({ page, project, orx, agent }) => {
   const browser = watchWindow(page)
   const { session } = await orx.api<{ session: { id: string } }>('/api/chat/sessions', { projectId: project.id })

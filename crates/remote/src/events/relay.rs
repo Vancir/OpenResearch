@@ -15,6 +15,24 @@ use system::clock::paced;
 use system::error::{anyhow, bail, Context as _, Error, Result};
 
 pub const PREFIXES_HEADER: &str = "x-orx-text-prefixes";
+pub const OVERFLOW_HEADER: &str = "x-orx-prefix-overflow";
+
+#[derive(Clone, Copy)]
+pub enum PrefixMode {
+    Full,
+    Recent,
+    Extended,
+}
+
+impl PrefixMode {
+    pub fn new(prefixes: bool, overflow: bool) -> Self {
+        match (prefixes, overflow) {
+            (false, _) => Self::Full,
+            (true, false) => Self::Recent,
+            (true, true) => Self::Extended,
+        }
+    }
+}
 
 const RETRY: Duration = Duration::from_secs(3);
 const SILENT_TICKS: u32 = 60;
@@ -23,7 +41,7 @@ const REPLACED_TICKS: u32 = 4;
 pub async fn relay(
     session: Arc<RemoteSession>,
     id: u64,
-    prefixes: bool,
+    prefixes: PrefixMode,
     frames: mpsc::Sender<ServerFrame>,
 ) -> std::result::Result<(), SendError<ServerFrame>> {
     let host = &session.target.dest;
@@ -56,13 +74,16 @@ pub async fn relay(
 async fn open(
     session: &RemoteSession,
     changes: &mut watch::Receiver<Upstream>,
-    prefixes: bool,
+    prefixes: PrefixMode,
 ) -> Result<(Upstream, reqwest::Response)> {
     let upstream = changes.borrow_and_update().clone();
     let route = upstream.route.as_ref().context("it is not connected")?;
     let mut request = session.events_request(route);
-    if prefixes {
+    if !matches!(prefixes, PrefixMode::Full) {
         request = request.header(PREFIXES_HEADER, "1");
+        if matches!(prefixes, PrefixMode::Extended) {
+            request = request.header(OVERFLOW_HEADER, "1");
+        }
     }
     let mut connected = session.upstream.subscribe();
     let response = unless_silent(session, &upstream, Some(SILENT_TICKS), async {

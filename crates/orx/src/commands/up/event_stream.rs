@@ -1,4 +1,5 @@
 use super::*;
+use remote::events::relay::{PrefixMode, OVERFLOW_HEADER, PREFIXES_HEADER};
 use serde_json::value::RawValue;
 use system::clock::paced;
 
@@ -8,9 +9,8 @@ pub(super) async fn events(State(state): State<Server>, headers: HeaderMap) -> R
     let Ok(client) = state.runs.event_client() else {
         return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    let prefixes = headers
-        .get(remote::events::relay::PREFIXES_HEADER)
-        .is_some_and(|value| value == "1");
+    let enabled = |key: &str| headers.get(key).is_some_and(|value| value == "1");
+    let prefixes = PrefixMode::new(enabled(PREFIXES_HEADER), enabled(OVERFLOW_HEADER));
     let stream = futures::stream::unfold(
         (subscribe(&state, prefixes), client),
         |(mut rx, client)| async move {
@@ -26,7 +26,7 @@ pub(super) async fn events(State(state): State<Server>, headers: HeaderMap) -> R
 
 pub(super) struct Subscription {
     rx: mpsc::Receiver<Arc<UiEvent>>,
-    prefixes: Option<Vec<Prefix>>,
+    prefixes: Option<Prefixes>,
 }
 
 impl Subscription {
@@ -44,7 +44,7 @@ impl Subscription {
     }
 }
 
-pub(super) fn subscribe(state: &Server, prefixes: bool) -> Subscription {
+pub(super) fn subscribe(state: &Server, prefixes: PrefixMode) -> Subscription {
     let (tx, rx) = mpsc::channel(16);
     // Subscribed before the snapshot, so no run change between them is lost.
     let engine = state.runs.runs.clone();
@@ -54,7 +54,14 @@ pub(super) fn subscribe(state: &Server, prefixes: bool) -> Subscription {
     tokio::spawn(event_loop(tx, engine, runs));
     Subscription {
         rx,
-        prefixes: prefixes.then(Vec::new),
+        prefixes: match prefixes {
+            PrefixMode::Full => None,
+            PrefixMode::Recent => Some(Prefixes::default()),
+            PrefixMode::Extended => Some(Prefixes {
+                recent: Vec::new(),
+                overflow: Some(Vec::new()),
+            }),
+        },
     }
 }
 
@@ -226,21 +233,67 @@ struct Prefix {
     text: String,
 }
 
-fn incremental(event: &UiEvent, recent: &mut Vec<Prefix>) -> Option<TaggedEvent> {
+const RECENT_BYTES: usize = 1024 * 1024;
+const OVERFLOW_BYTES: usize = 3 * RECENT_BYTES;
+
+#[derive(Default)]
+struct Prefixes {
+    recent: Vec<Prefix>,
+    overflow: Option<Vec<Prefix>>,
+}
+
+impl Prefixes {
+    fn take(&mut self, session: &str) -> Option<Prefix> {
+        let take = |entries: &mut Vec<Prefix>| {
+            entries
+                .iter()
+                .position(|p| p.session == session)
+                .map(|i| entries.remove(i))
+        };
+        take(&mut self.recent).or_else(|| self.overflow.as_mut().and_then(take))
+    }
+
+    fn spill(&mut self, entry: Prefix) {
+        if let Some(entries) = &mut self.overflow {
+            if entries.len() < 24
+                && entries.iter().map(|p| p.text.len()).sum::<usize>() + entry.text.len()
+                    <= OVERFLOW_BYTES
+            {
+                entries.push(entry);
+            }
+        }
+    }
+
+    fn insert(&mut self, entry: Prefix) {
+        if entry.text.len() > RECENT_BYTES {
+            return self.spill(entry);
+        }
+        while self.recent.len() >= 8
+            || self.recent.iter().map(|p| p.text.len()).sum::<usize>() + entry.text.len()
+                > RECENT_BYTES
+        {
+            let oldest = self.recent.remove(0);
+            self.spill(oldest);
+        }
+        self.recent.push(entry);
+    }
+}
+
+fn incremental(event: &UiEvent, cache: &mut Prefixes) -> Option<TaggedEvent> {
     let UiEvent::ChatMessage {
         session_id,
         message,
     } = event
     else {
         if matches!(event, UiEvent::ResyncRequired {}) {
-            recent.clear();
+            cache.recent.clear();
+            if let Some(entries) = &mut cache.overflow {
+                entries.clear();
+            }
         }
         return tagged(event);
     };
-    let prior = recent
-        .iter()
-        .position(|p| p.session == *session_id)
-        .map(|index| recent.remove(index));
+    let prior = cache.take(session_id);
     let [part] = message.parts.as_slice() else {
         return tagged(event);
     };
@@ -251,8 +304,7 @@ fn incremental(event: &UiEvent, recent: &mut Vec<Prefix>) -> Option<TaggedEvent>
     else {
         return tagged(event);
     };
-    const BUDGET: usize = 1024 * 1024;
-    if text.len() > BUDGET {
+    if text.len() > RECENT_BYTES && (cache.overflow.is_none() || text.len() > OVERFLOW_BYTES) {
         return tagged(event);
     }
     let (tagged, full) = match prior
@@ -270,15 +322,11 @@ fn incremental(event: &UiEvent, recent: &mut Vec<Prefix>) -> Option<TaggedEvent>
             tagged.event = "chat.message.append".into();
             (tagged, full)
         }
+        None if message.completed_at.is_some() => return tagged(event),
         None => (tagged(event)?, text.to_owned()),
     };
     if message.completed_at.is_none() {
-        while recent.len() >= 8
-            || recent.iter().map(|p| p.text.len()).sum::<usize>() + full.len() > BUDGET
-        {
-            recent.remove(0);
-        }
-        recent.push(Prefix {
+        cache.insert(Prefix {
             session: session_id.clone(),
             message: message.id.clone(),
             part: part.id.clone(),

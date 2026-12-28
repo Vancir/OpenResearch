@@ -4,7 +4,7 @@ use std::future::Future;
 use axum::body::Body;
 use futures::{SinkExt as _, StreamExt as _, TryStreamExt as _};
 use remote::events::frames::{ClientFrame, ServerFrame};
-use remote::events::relay::relay;
+use remote::events::relay::{relay, PrefixMode};
 use remote::gateway::RemoteSession;
 use system::clock::paced;
 use tokio::sync::mpsc::error::SendError;
@@ -96,7 +96,7 @@ fn upgrade(
     ws: WebSocketUpgrade,
     closed: impl Future<Output = ()> + Send + 'static,
     workspaces: Option<Router>,
-    subscribe: impl Fn(u64, String, bool, Frames) -> JoinHandle<Relayed> + Send + Sync + 'static,
+    subscribe: impl Fn(u64, String, PrefixMode, Frames) -> JoinHandle<Relayed> + Send + Sync + 'static,
 ) -> Response {
     let Ok(client) = client else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
@@ -116,7 +116,7 @@ fn upgrade(
 async fn serve(
     socket: WebSocket,
     workspaces: Option<Router>,
-    subscribe: impl Fn(u64, String, bool, Frames) -> JoinHandle<Relayed>,
+    subscribe: impl Fn(u64, String, PrefixMode, Frames) -> JoinHandle<Relayed>,
 ) {
     let (mut sink, mut messages) = socket.split();
     let (frames, mut queue) = mpsc::channel::<ServerFrame>(64);
@@ -168,9 +168,11 @@ async fn serve(
                     id,
                     machine,
                     prefixes,
+                    prefix_overflow,
                 }) => match tasks.entry(id) {
                     Entry::Vacant(entry) => {
-                        entry.insert(Task(subscribe(id, machine, prefixes, frames.clone())));
+                        let mode = PrefixMode::new(prefixes, prefix_overflow);
+                        entry.insert(Task(subscribe(id, machine, mode, frames.clone())));
                     }
                     Entry::Occupied(_) => {
                         eprintln!("orx up: ignored a second event subscription {id} on one socket")
@@ -280,7 +282,7 @@ async fn answer(
     frames.send(ServerFrame::Content { id, content }).await
 }
 
-async fn local(state: Server, id: u64, prefixes: bool, frames: Frames) -> Relayed {
+async fn local(state: Server, id: u64, prefixes: PrefixMode, frames: Frames) -> Relayed {
     let mut events = event_stream::subscribe(&state, prefixes);
     frames.send(ServerFrame::Ready { id }).await?;
     while let Some(TaggedEvent { event, data }) = events.recv().await {

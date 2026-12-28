@@ -14,6 +14,8 @@ pub enum ClientFrame {
         machine: String,
         #[serde(default)]
         prefixes: bool,
+        #[serde(default, rename = "prefixOverflow")]
+        prefix_overflow: bool,
     },
     Request {
         id: u64,
