@@ -602,3 +602,60 @@ test('a plain reply keeps the selection and follows its first strong character',
   await expect.poll(() => paragraph.textContent()).toBe(full)
   await expect(paragraph).toHaveCSS('direction', 'rtl')
 })
+
+test('inline code and the selected prose that follows survive streaming until new formatting arrives', async ({ page, project, agent }) => {
+  const prompt = 'Summarize the model results.'
+  agent.script(prompt, [
+    { say: 'With `mod' },
+    { hold: 'inline-open' },
+    { say: 'el` selected' },
+    { hold: 'inline-start' },
+    { say: ' words  ' },
+    { hold: 'inline-tail' },
+    { say: '中文 `score` improved' },
+    { hold: 'inline-second' },
+    { say: ' **today** at www.example.org' },
+  ])
+  await project.open(page)
+  await send(page, prompt)
+  const paragraph = page.locator('.chat-thread .md p')
+  const code = paragraph.locator('code')
+  await agent.reached('inline-open')
+  try {
+    await expect(code).toHaveText('mod')
+  } finally {
+    agent.release('inline-open')
+  }
+  await agent.reached('inline-start')
+  try {
+    await expect(code).toHaveText('model')
+    await paragraph.evaluate(el => window.getSelection()!.setBaseAndExtent(el.lastChild!, 1, el.lastChild!, 9))
+    expect(await page.evaluate(() => window.getSelection()?.toString())).toBe('selected')
+  } finally {
+    agent.release('inline-start')
+  }
+  await agent.reached('inline-tail')
+  try {
+    await expect(paragraph).toHaveText('With model selected words')
+    expect(await page.evaluate(() => window.getSelection()?.toString())).toBe('selected')
+  } finally {
+    agent.release('inline-tail')
+  }
+  await agent.reached('inline-second')
+  try {
+    await expect(code).toHaveText(['model', 'score'])
+    await expect.poll(() => paragraph.textContent()).toBe('With model selected words  中文 score improved')
+  } finally {
+    agent.release('inline-second')
+  }
+  const check = async () => {
+    await expect(code).toHaveText(['model', 'score'])
+    await expect(paragraph.locator('strong')).toHaveText('today')
+    await expect(paragraph.getByRole('link', { name: 'www.example.org' })).toBeVisible()
+    await expect(paragraph).toHaveText('With model selected words 中文 score improved today at www.example.org')
+  }
+  await check()
+  await expect(page.getByRole('button', { name: 'Stop', exact: true })).toBeHidden()
+  await page.reload()
+  await check()
+})
