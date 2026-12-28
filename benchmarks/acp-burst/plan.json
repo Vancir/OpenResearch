@@ -1,0 +1,9 @@
+{
+  "plan":[{"phase":"setup","of":9,"unit":"checks"},{"phase":"measure","of":90,"unit":"replies"}],
+  "brief":{
+    "question":"Does combining only ready plain ACP text reduce release-to-completion latency relative to both original and deduplicated RPC state writes?",
+    "healthy":"Three local debug services. Each has start, onboard and project creation steps. Six blocks with each of six build orders per shape. Five shapes including a prior thought and a tool. Only completed replies advance verification.",
+    "noise":"The first agent launch and service shutdown can take longer than a measured burst. The ready time is outside the primary timing. Process CPU is quantized to centiseconds. RSS is sampled only at the endpoints.",
+    "worth_a_flag":"Timeout at completion, incorrect text prefix, different message content, missing append, resync, disconnect, or failed history check."
+  }
+}
