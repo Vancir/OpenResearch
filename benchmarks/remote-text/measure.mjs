@@ -12,6 +12,12 @@ const {startOutside}=await import(resolve('e2e/src/outside.ts'))
 const {startOrx}=await import(resolve('e2e/src/orx.ts'))
 const agent=await startAgentScripts(), outside=await startOutside(), browser=await chromium.launch()
 const smoke=!!process.env.P4_SMOKE
+const labels=smoke?['candidate']:['candidate','base','base','candidate']
+const visits=smoke?[[8,1024,true],[8,1024,false]]:[[24,2048,true],[320,1024,true],[320,1024,false],[24,2048,true]]
+const report=data=>console.log('::orx:: '+JSON.stringify(data))
+let verified=0
+report({phase:'setup',step:1,of:1,unit:'environments'})
+report({phase:'measure',step:0,of:labels.length*visits.length,unit:'replies'})
 const watch=setTimeout(()=>{throw Error('timeout')},900000)
 async function until(test,label,attempts=1000) {
  for(let i=0;i<attempts;i++){
@@ -20,7 +26,7 @@ async function until(test,label,attempts=1000) {
  }
  throw Error(label)
 }
-async function sample(orx,peer,projectId,label,index,n,size){
+async function sample(orx,peer,projectId,label,index,n,size,observed){
  const {prefix,id,home}=peer
  const traffic=()=>{
   let up=0,down=0
@@ -44,7 +50,7 @@ async function sample(orx,peer,projectId,label,index,n,size){
  const request=path=>{if(active&&path?.split('?')[0].endsWith('/api/projects/activity'))activity++}
  page.on('request',r=>request(r.url()))
  page.on('pageerror',err=>errors.push(String(err)))
- page.on('websocket',ws=>{
+ if(observed)page.on('websocket',ws=>{
   if(!ws.url().endsWith('/api/events/ws'))return
   ws.on('framesent',({payload})=>{
    const f=JSON.parse(payload.toString())
@@ -65,12 +71,12 @@ async function sample(orx,peer,projectId,label,index,n,size){
    if(!next.startsWith(body)||!full.startsWith(next))errors.push('invalid prefix')
    body=next;count++;bytes+=Buffer.byteLength(payload)
    if(append)appends++
-   if(message.completedAt!=null)done=true
+   if(message.completedAt!=null)done=performance.now()
   })
  })
  try {
   await page.goto(orx.url+'/projects/'+projectId+'/tasks/'+session.id+'?machine='+id)
-  await until(()=>ready,'remote ready')
+  if(observed)await until(()=>ready,'remote ready')
   await page.waitForSelector('.chat-thread, [contenteditable=true], textarea')
   await delay(150)
   const before=traffic()
@@ -78,18 +84,28 @@ async function sample(orx,peer,projectId,label,index,n,size){
   const sendTime=await page.evaluate(()=>performance.now())
   await orx.api(url+'/message',{text:token})
   await agent.reached(gate(0))
+  const startRequest=performance.now()
   const start=await page.evaluate(length=>{
-   const marks=window.measure={start:performance.now(),first:0,last:0}
+   const marks=window.measure={start:performance.now(),first:0,last:0,gaps:[]}
+   let prior=0,previousLength=0
    const tick=()=>{
     const p=[...document.querySelectorAll('.chat-thread p')].find(p=>p.textContent.startsWith('00000 '))
-    if(p&&!marks.first)marks.first=performance.now()-marks.start
-    if(p?.textContent.length===length)marks.last=performance.now()-marks.start
+    const bytes=p?.textContent.length
+    if(bytes&&bytes!==previousLength){
+     const at=performance.now()-marks.start
+     if(!marks.first)marks.first=at
+     if(prior)marks.gaps.push(at-prior)
+     prior=at
+     previousLength=bytes
+    }
+    if(bytes===length)marks.last=prior
     else requestAnimationFrame(tick)
    }
    requestAnimationFrame(tick)
    return marks.start
   },full.length)
   const t=performance.now()
+  const markerRTT=t-startRequest
   const startup=start-sendTime
   for(let i=0;i<n;i++){
    if(i)await agent.reached(gate(i))
@@ -100,7 +116,8 @@ async function sample(orx,peer,projectId,label,index,n,size){
   const progress=()=>({label,index,n,size,count,bytes,appends,connections,emit,body:body.length,done,errors:errors.slice(0,4)})
   console.log('EMITTED',JSON.stringify(progress()))
   try {
-   await until(()=>done,'completion',4000)
+   if(observed)await until(()=>done,'completion',4000)
+   await page.waitForFunction(()=>window.measure.last>0,null,{timeout:observed?30000:120000})
   }catch(error){
    console.log('TIMEOUT',JSON.stringify(progress()))
    const {messages}=await orx.api(url+'/history')
@@ -109,26 +126,31 @@ async function sample(orx,peer,projectId,label,index,n,size){
    console.log('DOM',JSON.stringify(await page.evaluate(()=>window.measure)))
    throw error
   }
-  const received=performance.now()-t
-  assert.equal(body===full,true,'complete wire text')
-  await page.waitForFunction(()=>window.measure.last>0,null,{timeout:30000})
+  if(observed)assert.equal(body===full,true,'complete wire text')
   const marks=await page.evaluate(full=>({...window.measure,correct:[...document.querySelectorAll('.chat-thread p')].some(p=>p.textContent===full)}),full)
   assert(marks.correct)
+  await page.getByRole('button',{name:'Stop',exact:true}).waitFor({state:'hidden',timeout:30000})
   active=false
   await delay(150)
   const after=traffic()
   const down=after.down-before.down,up=after.up-before.up
   assert(down>0&&up>0)
   const {messages}=await orx.api(url+'/history')
+  assert(messages.at(-1).completedAt!=null,'stored completion')
   assert.equal(messages.at(-1).parts.map(p=>p.text??'').join('')===full,true,'stored reply')
   assert.deepEqual(errors,[])
-  assert(label==='base'?appends===0:appends>0)
-  console.log('::orx:: '+JSON.stringify({row:'remote',m:{label,index,n,size,bytes,count,appends,first:marks.first,last:marks.last,startup,sendToLast:startup+marks.last,activity,down,up,emit,received,correct:1}}))
+  if(observed)assert(label==='base'?appends===0:appends>0)
+  const sendToLast=startup+marks.last
+  const gaps=marks.gaps.sort((a,b)=>a-b)
+  const tail=marks.last-emit
+  const timing={label,index,n,size,first:marks.first,last:marks.last,startup,sendToLast,down,up,emit,tail,markerRTT,updates:gaps.length+1,correct:1}
+  if(gaps.length)timing.p95gap=gaps[Math.ceil(gaps.length*.95)-1]
+  report({row:observed?'remote':'unobserved',m:observed?{...timing,bytes,count,appends,activity,received:done-t}:timing})
+  report({step:++verified,m:{verified}})
  }finally{await page.close()}
 }
 try{
  const failures=[]
- const labels=smoke?['candidate']:['candidate','base','base','candidate']
  for(const [i,label] of labels.entries()){
   const orx=await startOrx({agent,outside,binary:bin(label),env:{ORX_TEST_SPEEDUP:'1'}})
   try{
@@ -140,11 +162,15 @@ try{
    const prefix='/_orx/workspaces/'+id
    await orx.onboard(prefix)
    const {project}=await orx.api(prefix+'/api/projects',{name:'P4',path:join(home,'projects','p4'),createFolder:true,requireNewFolder:true,initializeGit:true})
-   for(const [visit,[n,size]] of (smoke?[[8,1024]]:[[24,2048],[320,1024],[24,2048]]).entries())await sample(orx,{prefix,id,home},project.id,label,i*3+visit,n,size)
+   for(const [visit,[n,size,watchFrames]] of visits.entries()){
+    const observed=!smoke&&n===320&&i>=2?!watchFrames:watchFrames
+    await sample(orx,{prefix,id,home},project.id,label,i*visits.length+visit,n,size,observed)
+   }
   }catch(e){console.log('FAIL',label,String(e).slice(0,200));failures.push(e)}finally{await orx.close()}
  }
  assert.deepEqual(agent.finish(),[])
  if(failures.length)throw new AggregateError(failures,'incomplete measurements')
+ assert.equal(verified,labels.length*visits.length)
 }finally{
  clearTimeout(watch)
  await browser.close()

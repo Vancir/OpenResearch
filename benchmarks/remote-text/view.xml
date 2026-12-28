@@ -1,0 +1,27 @@
+<signal name="index" label="序号" />
+<signal name="label" label="构建" />
+<signal name="n" label="段数" />
+<signal name="size" label="每段字节" />
+<signal name="bytes" label="助手消息帧字节" better="lower" />
+<signal name="count" label="消息帧数" />
+<signal name="appends" label="增量帧数" />
+<signal name="first" label="首段显示（毫秒）" better="lower" />
+<signal name="last" label="末段显示（毫秒）" better="lower" />
+<signal name="startup" label="请求到首段释放（毫秒）" better="lower" />
+<signal name="sendToLast" label="请求到完整显示（毫秒）" better="lower" />
+<signal name="emit" label="输出耗时（毫秒）" />
+<signal name="received" label="完成帧耗时（毫秒）" />
+<signal name="correct" label="内容一致" />
+<signal name="activity" label="活动查询次数" better="lower" />
+<signal name="down" label="模拟隧道下行字节" better="lower" />
+<signal name="up" label="模拟隧道上行字节" better="lower" />
+<signal name="verified" label="已核对回复" />
+<signal name="markerRTT" label="计时起点误差上界（毫秒）" />
+<signal name="tail" label="末段释放到显示上界（毫秒）" better="lower" />
+<signal name="p95gap" label="文本更新间隔 P95（毫秒）" better="lower" />
+<signal name="updates" label="可见文本更新次数" />
+<view headline="verified">
+  <text>两组都核对页面和历史记录。首表另校验每条消息帧，次表不监听帧。末段等待由模拟代理放行时刻估计，误差不超过计时起点的往返耗时。</text>
+  <table name="remote" title="开启逐帧校验" columns="index label n size sendToLast tail markerRTT down up bytes activity first last p95gap updates count appends startup emit received correct" last="12" />
+  <table name="unobserved" title="关闭逐帧校验" columns="index label n size sendToLast tail markerRTT down up first last p95gap updates startup emit correct" />
+</view>
